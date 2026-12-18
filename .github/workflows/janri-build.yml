@@ -39,25 +39,46 @@ env:
   UV_VERSION: '0.11.8'
 
 jobs:
+  prepare:
+    name: Select build targets
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Compute target matrix
+        id: set-matrix
+        env:
+          SELECTED_PLATFORM: ${{ inputs.platform || 'all' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+
+          sel = os.environ.get("SELECTED_PLATFORM", "all") or "all"
+          rows = [
+              {
+                  "os": "windows-latest",
+                  "target": "x86_64-pc-windows-msvc",
+                  "platform_key": "windows",
+                  "libtorch_url": "https://download.pytorch.org/libtorch/cu130/libtorch-win-shared-with-deps-2.9.1%2Bcu130.zip",
+              },
+              {
+                  "os": "ubuntu-22.04",
+                  "target": "x86_64-unknown-linux-gnu",
+                  "platform_key": "linux",
+                  "libtorch_url": "https://download.pytorch.org/libtorch/cu130/libtorch-shared-with-deps-2.9.1%2Bcu130.zip",
+              },
+          ]
+          filtered = [r for r in rows if sel == "all" or r["platform_key"] == sel]
+          print("matrix=" + json.dumps({"include": filtered}, separators=(",", ":")))
+          PY
+
   build:
     name: Build ${{ matrix.platform_key }} (${{ matrix.target }})
+    needs: prepare
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            platform_key: windows
-            libtorch_url: https://download.pytorch.org/libtorch/cu130/libtorch-win-shared-with-deps-2.9.1%2Bcu130.zip
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            platform_key: linux
-            libtorch_url: https://download.pytorch.org/libtorch/cu130/libtorch-shared-with-deps-2.9.1%2Bcu130.zip
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.platform == 'all' ||
-      inputs.platform == matrix.platform_key
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
 
     steps:

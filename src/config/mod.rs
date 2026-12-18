@@ -14,7 +14,7 @@ pub use autoplay::{
     AutoplayConfig, ClickMode, DelayDistribution, DelayMode, DelayModelConfig,
     MajsoulAutoplayConfig, MouseProfile, MoveRate,
 };
-pub use bot::{BotConfig, NativeApiConfig};
+pub use bot::{BotConfig, JanriBackend, JanriConfig, NativeApiConfig};
 pub use capture::{CaptureConfig, CaptureMode, ChromiumConfig, HttpCaptureConfig};
 pub use general::GeneralConfig;
 pub use logging::LoggingConfig;
@@ -298,6 +298,32 @@ mod tests {
         );
         assert_eq!(cfg.bot.api.base_url, NativeApiConfig::default().base_url);
         assert!(!cfg.bot.api.base_url.is_empty(), "URL should be pre-filled");
+        assert_eq!(cfg.bot.janri, JanriConfig::default());
+    }
+
+    #[test]
+    fn bot_janri_section_round_trips_through_toml() {
+        let mut cfg = AppConfig::default();
+        cfg.bot.active_4p = "janri".into();
+        cfg.bot.janri.weights_path = "/tmp/test_v2.safetensors".into();
+        cfg.bot.janri.backend = JanriBackend::PureCpu;
+        cfg.bot.janri.ruleset = "mahjong-soul".into();
+        cfg.bot.janri.search_worlds = 32;
+        cfg.bot.janri.search_depth = 3;
+        cfg.bot.janri.search_budget_ms = 500;
+        cfg.bot.janri.deal_in_penalty = 0.25;
+        cfg.bot.janri.minogashi_gate = false;
+        cfg.bot.janri.top_k_show = 7;
+
+        let body = toml::to_string_pretty(&cfg).unwrap();
+        assert!(
+            body.contains("[bot.janri]"),
+            "expected [bot.janri] table in:\n{body}"
+        );
+
+        let back: AppConfig = toml::from_str(&body).unwrap();
+        assert_eq!(back.bot.active_4p, "janri");
+        assert_eq!(back.bot.janri, cfg.bot.janri);
     }
 
     #[test]

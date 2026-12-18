@@ -22,6 +22,7 @@ import {
   KeyRound,
   Loader2,
   SearchCheck,
+  Sparkles,
   Trash2,
 } from 'lucide-react'
 
@@ -38,6 +39,14 @@ import {
 } from '@/components/ui/table'
 import { toast } from '@/components/ui/sonner'
 import { ReviewSubmitDialog } from '@/components/review/ReviewSubmitDialog'
+import { JanriReviewDialog } from '@/components/history/JanriReviewDialog'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { useKeyStatus } from '@/hooks/useKeyStatus'
 import { copyText } from '@/lib/clipboard'
 import { openExternal } from '@/lib/external'
@@ -98,6 +107,8 @@ export function Review() {
         )}
       </header>
 
+      <LocalJanriReviewCard />
+
       {!configured ? (
         <NeedKeyCard />
       ) : (
@@ -112,6 +123,79 @@ export function Review() {
         </>
       )}
     </div>
+  )
+}
+
+/** Local offline whole-game review powered by the built-in Janri engine
+ *  (v1 & v2 FTT). Always available for 4-player history games without any
+ *  MJOT API key or quota. */
+function LocalJanriReviewCard() {
+  const { t } = useTranslation()
+  const records = useHistoryStore((s) => s.records)
+  const fourPlayer = useMemo(
+    () => records.filter((r) => r.num_players === 4),
+    [records],
+  )
+  const [selectedId, setSelectedId] = useState<string>('')
+  const [activeRecord, setActiveRecord] = useState<GameRecord | null>(null)
+
+  const effectiveId =
+    selectedId && fourPlayer.some((r) => r.id === selectedId)
+      ? selectedId
+      : (fourPlayer[0]?.id ?? '')
+
+  const selectedRecord = useMemo(
+    () => fourPlayer.find((r) => r.id === effectiveId) ?? null,
+    [fourPlayer, effectiveId],
+  )
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-sm uppercase tracking-wider flex items-center gap-2">
+          <Sparkles className="h-4 w-4 text-violet-400" />
+          {t('janri.review.card_title')}
+          <Badge variant="outline" className="text-[10px] font-mono">
+            {t('janri.review.offline_badge')}
+          </Badge>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        {fourPlayer.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            {t('janri.review.no_4p_games')}
+          </p>
+        ) : (
+          <>
+            <Select value={effectiveId} onValueChange={setSelectedId}>
+              <SelectTrigger className="w-full sm:max-w-md">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {fourPlayer.slice(0, 50).map((r) => (
+                  <SelectItem key={r.id} value={r.id}>
+                    {new Date(r.started_at).toLocaleString()} · {t(`platform.${r.platform}`)}
+                    {r.our_rank != null ? ` · #${r.our_rank}` : ''}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              disabled={!selectedRecord}
+              onClick={() => selectedRecord && setActiveRecord(selectedRecord)}
+              className="gap-1.5 shrink-0"
+            >
+              <Sparkles className="h-4 w-4" />
+              {t('janri.review.action_btn')}
+            </Button>
+          </>
+        )}
+      </CardContent>
+      <JanriReviewDialog
+        record={activeRecord}
+        onOpenChange={(v) => !v && setActiveRecord(null)}
+      />
+    </Card>
   )
 }
 

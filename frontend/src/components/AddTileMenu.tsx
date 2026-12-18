@@ -34,6 +34,7 @@ const TILE_TITLE_KEYS: Record<TileId, string> = {
   'bot-responses':   'tile.bot_responses',
   'bot-action':      'tile.bot_action',
   'bot-show':        'tile.bot_show',
+  'janri':           'tile.janri',
   'proxy-control':   'tile.proxy_control',
 }
 

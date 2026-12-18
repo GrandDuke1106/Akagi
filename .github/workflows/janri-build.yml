@@ -1,0 +1,196 @@
+name: Build Akagi + Janri (CUDA BF16 & CPU)
+
+on:
+  push:
+    branches:
+      - 'feat/janri'
+  workflow_dispatch:
+    inputs:
+      bundle_libtorch_dlls:
+        description: '将全套 CUDA LibTorch 运行库 (~2GB) 一并打入一体包（不勾选则产出 ~60MB 轻量包）'
+        required: false
+        type: boolean
+        default: false
+      platform:
+        description: '构建目标平台'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'windows'
+          - 'linux'
+      janri_ref:
+        description: 'GrandDuke1106/Janri 分支或 Commit'
+        required: false
+        type: string
+        default: 'main'
+
+concurrency:
+  group: janri-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.12.13'
+  PBS_RELEASE: '20260414'
+  UV_VERSION: '0.11.8'
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform_key }} (${{ matrix.target }})
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform_key: windows
+            libtorch_url: https://download.pytorch.org/libtorch/cu130/libtorch-win-shared-with-deps-2.9.1%2Bcu130.zip
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            platform_key: linux
+            libtorch_url: https://download.pytorch.org/libtorch/cu130/libtorch-shared-with-deps-2.9.1%2Bcu130.zip
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.platform == 'all' ||
+      inputs.platform == matrix.platform_key
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      # Lay out `ws/github/Akagi` and `ws/Janri` so Cargo.toml's relative
+      # `../../Janri/crates/*` dependencies match local development identically.
+      - name: Check out Akagi
+        uses: actions/checkout@v7
+        with:
+          path: ws/github/Akagi
+
+      - name: Check out GrandDuke1106/Janri
+        uses: actions/checkout@v7
+        with:
+          repository: GrandDuke1106/Janri
+          ref: ${{ inputs.janri_ref || 'main' }}
+          path: ws/Janri
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ws/github/Akagi
+          shared-key: janri-${{ matrix.target }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Setup protoc (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install protoc --yes --no-progress
+
+      - name: Linux system deps
+        if: runner.os == 'Linux'
+        timeout-minutes: 12
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${apt_opts[@]}" update
+          sudo apt-get "${apt_opts[@]}" install -y \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev \
+            libssl-dev \
+            patchelf \
+            libfuse2 \
+            protobuf-compiler \
+            p7zip-full
+
+      - name: Download CUDA LibTorch 2.9.1+cu130 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:RUNNER_TEMP 'libtorch.zip'
+          curl.exe -fSL --retry 3 "${{ matrix.libtorch_url }}" -o $dest
+          7z x $dest "-o$env:RUNNER_TEMP" -y | Out-Null
+          Remove-Item $dest -Force
+          $torchDir = Join-Path $env:RUNNER_TEMP 'libtorch'
+          if (-not (Test-Path (Join-Path $torchDir 'include\torch\csrc\api\include\torch\torch.h'))) {
+            throw "LibTorch headers missing under $torchDir"
+          }
+          "LIBTORCH=$torchDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          (Join-Path $torchDir 'lib') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Download CUDA LibTorch 2.9.1+cu130 (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="${RUNNER_TEMP}/libtorch.zip"
+          curl -fSL --retry 3 "${{ matrix.libtorch_url }}" -o "$dest"
+          7z x "$dest" -o"${RUNNER_TEMP}" -y >/dev/null
+          rm -f "$dest"
+          torch_dir="${RUNNER_TEMP}/libtorch"
+          test -f "${torch_dir}/include/torch/csrc/api/include/torch/torch.h"
+          echo "LIBTORCH=${torch_dir}" >> "$GITHUB_ENV"
+
+      - name: Install tauri-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@2.11.1
+
+      - name: Fetch bundled Python + uv
+        working-directory: ws/github/Akagi
+        shell: bash
+        run: bash scripts/fetch-runtime.sh "${{ matrix.target }}"
+
+      - name: Run Janri integration tests
+        working-directory: ws/github/Akagi
+        shell: bash
+        run: cargo test --test janri_integration --target "${{ matrix.target }}"
+
+      - name: Build Akagi release binary
+        working-directory: ws/github/Akagi
+        shell: bash
+        env:
+          NO_STRIP: '1'
+        run: cargo tauri build --no-bundle --target "${{ matrix.target }}"
+
+      - name: Package portable zip
+        working-directory: ws/github/Akagi
+        shell: bash
+        env:
+          BUNDLE_DLLS: ${{ inputs.bundle_libtorch_dlls }}
+        run: |
+          set -euo pipefail
+          if [[ "${BUNDLE_DLLS:-false}" == "true" ]]; then
+            if command -v cygpath >/dev/null 2>&1; then
+              torch_base="$(cygpath -u "${LIBTORCH}")"
+            else
+              torch_base="${LIBTORCH}"
+            fi
+            export JANRI_BUNDLE_TORCH_LIB_DIR="${torch_base}/lib"
+          fi
+          bash scripts/package-zip.sh "${{ matrix.target }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: akagi-janri-${{ matrix.target }}-${{ inputs.bundle_libtorch_dlls && 'full-cuda' || 'lite' }}
+          path: ws/github/Akagi/dist/*.zip
+          if-no-files-found: error
+          retention-days: 14

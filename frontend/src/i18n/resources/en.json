@@ -332,7 +332,8 @@
     "proxy_control": "Proxy",
     "dora": "Dora",
     "phase": "Phase",
-    "hide_x": "Hide {{title}}"
+    "hide_x": "Hide {{title}}",
+    "janri": "Janri Neural HUD"
   },
   "common": {
     "live": "LIVE",
@@ -808,7 +809,8 @@
       "buy_chip_done": "Purchase complete",
       "buy_chip_delivered": "Purchase complete — check your email",
       "buy_chip_failed": "Purchase failed — click for details"
-    }
+    },
+    "janri_4p": "Janri (Built-in 4P v1/v2)"
   },
   "overview": {
     "title": "Overview",
@@ -1080,5 +1082,112 @@
   "overlay": {
     "close": "Close overlay",
     "empty": "Waiting for the bot…"
+  },
+  "janri": {
+    "table_builtin_sub": "In-process native engine (v1 & v2 FTT)",
+    "hud_empty": "Waiting for Janri telemetry… Activate Janri (4P) in Bots and start a 4-player match.",
+    "agari": "Win",
+    "tenpai": "Tenpai",
+    "shanten_n": "{{n}}-shanten",
+    "search_pill": "Search {{worlds}}w · {{ms}}ms",
+    "rank_probs_title": "Placement Probabilities",
+    "ending_title": "Kyoku Outcome Distribution (8-class)",
+    "ending": {
+      "self_tsumo": "Self Tsumo",
+      "self_ron": "Self Ron",
+      "self_deal_in": "Deal-In",
+      "opp_tsumo": "Opp Tsumo",
+      "lateral_ron": "Lateral Ron",
+      "draw_tenpai": "Draw Tenpai",
+      "draw_noten": "Draw Noten",
+      "abortive": "Abortive / Nagashi"
+    },
+    "aux_title": "Opponent Hidden Reads (AuxHidden)",
+    "aux": {
+      "danger": "Danger",
+      "waits": "Waits",
+      "owns": "Owns"
+    },
+    "danger_mode_direct": "v2 direct neural deal-in probability (opp_danger_probs)",
+    "danger_mode_masked": "v1 genbutsu-masked wait probability (opp_wait_probs)",
+    "opp": {
+      "shimocha": "Right",
+      "toimen": "Across",
+      "kamicha": "Left"
+    },
+    "aux_none": "No notable tiles",
+    "tile_in_hand_hint": "In hand: {{tile}} ({{pct}}%)",
+    "backend": {
+      "cuda_bf16": "CUDA BF16 (GPU Recommended)",
+      "cuda_fp32": "CUDA FP32 (GPU Full Precision)",
+      "torch_cpu": "LibTorch CPU",
+      "pure_cpu": "Pure-CPU (Pure Rust, zero VRAM)"
+    },
+    "settings": {
+      "title": "Janri Local Neural Engine",
+      "description": "Runs local .safetensors checkpoints in-process with automatic v1 / v2 FTT detection and Pure-CPU / CUDA backend switching.",
+      "use_4p": "Active for 4P",
+      "probe_btn": "Probe / Reload",
+      "probe_failed": "Janri engine probe failed",
+      "saved": "Janri settings saved",
+      "save_failed": "Failed to save Janri settings",
+      "status_ready": "Engine Ready",
+      "status_not_loaded": "Not Loaded",
+      "libtorch_yes": "LibTorch: Compiled",
+      "libtorch_no": "LibTorch: Disabled (Pure-CPU only)",
+      "weights_path": "Weights File (.safetensors)",
+      "browse": "Browse…",
+      "weights_hint": "Supports ~/ expansion; automatically hot-reloads on the next match when the file mtime changes.",
+      "backend": "Execution Backend",
+      "ruleset": "Ruleset (AdaRMSNorm Δw)",
+      "ruleset_auto": "Auto-match platform & lobby",
+      "cuda_device": "CUDA Device Index",
+      "search_worlds": "Posterior Search Worlds (0 = greedy)",
+      "search_depth": "Rollout Depth (turns)",
+      "search_budget_ms": "Budget per Turn (ms)",
+      "search_top_k": "Search Top-K",
+      "deal_in_penalty": "Deal-In Penalty",
+      "top_k_show": "HUD / Overlay Top-K",
+      "minogashi_gate": "All-Last Minogashi Gate",
+      "search_force": "Force Search Every Turn",
+      "hot_reload_note": "Saving updates the config and immediately probes/reloads the cached engine."
+    },
+    "review": {
+      "action_btn": "Janri Local Review",
+      "card_title": "Janri Local Whole-Game Review",
+      "offline_badge": "No API Key Required",
+      "no_4p_games": "No recorded 4-player games yet. Finish a 4p match to run local review.",
+      "dialog_title": "Janri Local Review",
+      "seat_label": "Perspective",
+      "all_seats": "All 4 Seats",
+      "search_worlds": "Posterior Search Worlds",
+      "worlds_greedy": "0 (Fast Policy)",
+      "run_btn": "Run Review",
+      "running": "Analyzing…",
+      "export_html": "Export & Open HTML",
+      "exported": "Exported Janri HTML review report",
+      "export_failed": "HTML export failed",
+      "rating": "Rating",
+      "decisions": "decisions",
+      "match_rate": "Top-1 Match",
+      "mean_ev_loss": "Mean EV Loss",
+      "blunders": "Blunders",
+      "filter_all": "All Decisions",
+      "filter_non_optimal": "Non-Optimal Only",
+      "all_kyokus": "All Rounds",
+      "col_kyoku": "Round / Turn",
+      "col_player": "Played",
+      "col_ai": "Janri Top-1",
+      "col_ev_loss": "EV Loss",
+      "col_severity": "Rating",
+      "no_matching_decisions": "No decisions match the current filter.",
+      "hand": "Hand",
+      "sev": {
+        "optimal": "Optimal",
+        "inaccuracy": "Inaccuracy",
+        "mistake": "Mistake",
+        "blunder": "Blunder"
+      }
+    }
   }
 }

@@ -22,5 +22,21 @@ fn main() {
     let target = env::var("TARGET").expect("TARGET not set by cargo");
     println!("cargo:rustc-env=TARGET_TRIPLE={target}");
 
+    // Propagate `janri-nn`'s C++ libtorch rpath into Akagi binaries and
+    // integration tests when `janri-libtorch` is enabled (Cargo ignores
+    // `rustc-link-arg` from dependency build scripts). Including `$ORIGIN` and
+    // `$ORIGIN/lib` lets portable Linux packages load bundled `.so` files
+    // alongside the binary without requiring `LD_LIBRARY_PATH`. Under
+    // `--no-default-features` (pure-CPU only), `DEP_JANRI_TORCH_LIB_DIR` is
+    // unset and zero rpath flags are emitted.
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os != "windows" {
+        if let Ok(lib_dir) = env::var("DEP_JANRI_TORCH_LIB_DIR") {
+            if !lib_dir.is_empty() {
+                println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/lib:{lib_dir}");
+            }
+        }
+    }
+
     tauri_build::build();
 }

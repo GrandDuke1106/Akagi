@@ -81,6 +81,27 @@ cp -RP "$UV_SRC" "$STAGE/runtime/uv/$TARGET"
 cp "$ROOT/LICENSE.txt" "$STAGE/LICENSE.txt"
 cp "$ROOT/NOTICE"      "$STAGE/NOTICE"
 
+BUNDLE_TORCH=0
+if [[ -n "${JANRI_BUNDLE_TORCH_LIB_DIR:-}" && -d "${JANRI_BUNDLE_TORCH_LIB_DIR}" ]]; then
+  BUNDLE_TORCH=1
+  if [[ "$OS" == "windows" ]]; then
+    shopt -s nullglob
+    dlls=("${JANRI_BUNDLE_TORCH_LIB_DIR}"/*.dll)
+    shopt -u nullglob
+    if [[ ${#dlls[@]} -gt 0 ]]; then
+      cp "${dlls[@]}" "$STAGE/"
+    fi
+  elif [[ "$OS" == "linux" ]]; then
+    mkdir -p "$STAGE/lib"
+    shopt -s nullglob
+    sos=("${JANRI_BUNDLE_TORCH_LIB_DIR}"/*.so*)
+    shopt -u nullglob
+    if [[ ${#sos[@]} -gt 0 ]]; then
+      cp -RP "${sos[@]}" "$STAGE/lib/"
+    fi
+  fi
+fi
+
 cat > "$STAGE/README.txt" <<EOF
 Akagi $VERSION — portable build ($OS-$ARCH)
 
@@ -127,6 +148,41 @@ EOF
     ;;
 esac
 
+cat >> "$STAGE/README.txt" <<EOF
+
+Janri CUDA BF16 notes
+---------------------
+EOF
+
+if [[ "$BUNDLE_TORCH" -eq 1 ]]; then
+  cat >> "$STAGE/README.txt" <<'EOF'
+- PyTorch LibTorch 2.9.1+cu130 runtime libraries are bundled in this archive.
+  No separate LibTorch/CUDA Toolkit install is needed (only an up-to-date
+  NVIDIA GPU driver for CUDA BF16 inference; Pure-CPU works without a GPU).
+EOF
+else
+  if [[ "$OS" == "windows" ]]; then
+    cat >> "$STAGE/README.txt" <<'EOF'
+- This is the lightweight archive without bundled LibTorch DLLs.
+- To run this CUDA-enabled build on Windows, download the official matching
+  PyTorch LibTorch 2.9.1+cu130 Release zip once:
+    https://download.pytorch.org/libtorch/cu130/libtorch-win-shared-with-deps-2.9.1%2Bcu130.zip
+  Extract it and either copy all files from `libtorch\lib\*.dll` into this
+  folder next to `akagi.exe`, OR add `libtorch\lib` to your Windows PATH.
+  (If you already have Python `torch==2.9.1+cu130` on Windows, you can point
+  PATH to its `Lib\site-packages\torch\lib` folder instead.)
+EOF
+  elif [[ "$OS" == "linux" ]]; then
+    cat >> "$STAGE/README.txt" <<'EOF'
+- This is the lightweight archive without bundled LibTorch .so libraries.
+- Download the official matching PyTorch LibTorch 2.9.1+cu130 archive once:
+    https://download.pytorch.org/libtorch/cu130/libtorch-shared-with-deps-2.9.1%2Bcu130.zip
+  Copy `libtorch/lib/*.so*` into `./lib/` next to `./akagi` (or export
+  LD_LIBRARY_PATH to your existing PyTorch 2.9.1+cu130 `torch/lib`).
+EOF
+  fi
+fi
+
 cat >> "$STAGE/README.txt" <<'EOF'
 
 Full documentation: https://github.com/shinkuan/AkagiV3
@@ -138,12 +194,18 @@ mkdir -p "$ROOT/dist"
 rm -f "$ARCHIVE"
 
 if [[ "$OS" == "windows" ]]; then
-  # 7z preserves the directory tree and is faster than PowerShell's
-  # Compress-Archive on this many small files.
-  (cd "$STAGE_ROOT" && 7z a -tzip -mx=5 "$ARCHIVE" "$PKG/" >/dev/null)
+  # Use fast compression when bundling multi-GB CUDA DLLs to keep CI runtime short.
+  MX=5
+  if [[ "$BUNDLE_TORCH" -eq 1 ]]; then
+    MX=1
+  fi
+  (cd "$STAGE_ROOT" && 7z a -tzip "-mx=${MX}" "$ARCHIVE" "$PKG/" >/dev/null)
 else
-  # -y preserves the symlinks inside the python-build-standalone tree.
-  (cd "$STAGE_ROOT" && zip -r -y -9 "$ARCHIVE" "$PKG/" >/dev/null)
+  ZLEVEL=-9
+  if [[ "$BUNDLE_TORCH" -eq 1 ]]; then
+    ZLEVEL=-1
+  fi
+  (cd "$STAGE_ROOT" && zip -r -y "${ZLEVEL}" "$ARCHIVE" "$PKG/" >/dev/null)
 fi
 
 echo "wrote $ARCHIVE"

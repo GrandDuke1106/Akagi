@@ -242,16 +242,20 @@ pub async fn set_overlay_enabled(
 /// directory, no `pyproject.toml`, and are always "ready" (weights are embedded
 /// in the binary — nothing to install).
 fn native_bot_infos() -> Vec<BotInfo> {
-    [crate::bot::native::NATIVE_4P, crate::bot::native::NATIVE_3P]
-        .into_iter()
-        .map(|name| BotInfo {
-            name: name.to_string(),
-            dir: String::new(),
-            has_pyproject: false,
-            env_ready: true,
-            manifest: None,
-        })
-        .collect()
+    [
+        crate::bot::native::NATIVE_4P,
+        crate::bot::native::NATIVE_3P,
+        crate::bot::janri::JANRI_4P,
+    ]
+    .into_iter()
+    .map(|name| BotInfo {
+        name: name.to_string(),
+        dir: String::new(),
+        has_pyproject: false,
+        env_ready: true,
+        manifest: None,
+    })
+    .collect()
 }
 
 #[tauri::command]
@@ -334,9 +338,15 @@ pub async fn set_active_bot(
     name: String,
     state: State<'_, AppState>,
 ) -> CmdResult<()> {
-    // Built-in native bots are always available (no venv); skip the registry
-    // + environment checks that only apply to Python `mjai_bot/*` bots.
-    if !name.is_empty() && !crate::bot::native::is_native(&name) {
+    // Built-in native bots (Akagi native & Janri) are always available (no venv);
+    // skip the registry + environment checks that only apply to Python bots.
+    if crate::bot::janri::is_janri(&name) && mode == "3p" {
+        return Err("Janri only supports 4-player (4p) games.".into());
+    }
+    if !name.is_empty()
+        && !crate::bot::native::is_native(&name)
+        && !crate::bot::janri::is_janri(&name)
+    {
         let dir = state.config.read().await.bot.dir.clone();
         let resolved = resolve_dir(Path::new(&dir));
         let registry = BotRegistry::scan(&resolved).map_err(|e| format!("scan bots: {e:#}"))?;
@@ -1882,6 +1892,144 @@ pub async fn native_api_checkout_result(
     .map_err(|e| format!("{e:#}"))
 }
 
+// ---------- Built-in native Janri (`v1` & `v2`) engine & local review ----------
+
+/// Probe the configured Janri `.safetensors` checkpoint and active backend
+/// (`PureCpu` / `TorchCpu` / `CUDA FP32` / `CUDA BF16`), warming the cache.
+#[tauri::command]
+pub async fn janri_engine_status(
+    state: State<'_, AppState>,
+) -> CmdResult<crate::bot::janri::JanriEngineStatus> {
+    let janri_cfg = state.config.read().await.bot.janri.clone();
+    Ok(crate::bot::janri::probe_engine_status(&janri_cfg).await)
+}
+
+async fn run_janri_history_review_inner(
+    history_id: &str,
+    seat: Option<u8>,
+    search_worlds: Option<usize>,
+    state: &AppState,
+) -> CmdResult<crate::bot::janri::JanriReviewReport> {
+    let store = state.history_store.clone();
+    let record_id = history_id.to_string();
+    let (record, events) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        Ok((store.get(&record_id)?, store.get_events(&record_id)?))
+    })
+    .await
+    .map_err(|e| format!("history review join error: {e}"))?
+    .map_err(|e| format!("{e:#}"))?;
+    let record = record.ok_or_else(|| format!("history game {history_id:?} not found"))?;
+    if record.num_players != 4 {
+        return Err(format!(
+            "Janri review only supports 4-player games (this game is {}p).",
+            record.num_players
+        ));
+    }
+    let events = events.ok_or_else(|| format!("event log for {history_id:?} not found"))?;
+
+    let (mut janri_cfg, default_platform) = {
+        let cfg = state.config.read().await;
+        (cfg.bot.janri.clone(), cfg.platform.kind)
+    };
+    if let Some(worlds) = search_worlds {
+        janri_cfg.search_worlds = worlds;
+    }
+
+    let loaded = crate::bot::janri::get_or_load_engine(&janri_cfg, Some(&state.notify_bus))
+        .await
+        .map_err(|e| format!("load Janri engine: {e:#}"))?;
+
+    let platform = match record.platform {
+        crate::schema::Platform::Tenhou => crate::config::Platform::Tenhou,
+        crate::schema::Platform::Majsoul => crate::config::Platform::Majsoul,
+        crate::schema::Platform::RiichiCity => crate::config::Platform::RiichiCity,
+        crate::schema::Platform::HoloMahjong => crate::config::Platform::HoloMahjong,
+        _ => default_platform,
+    };
+    let synthetic_meta = record.match_info.as_ref().map(|mi| crate::schema::GameMeta {
+        game_id: None,
+        match_mode: None,
+        match_info: Some(mi.clone()),
+    });
+    let (ruleset_name, rules) = crate::bot::janri::resolve_ruleset(
+        &janri_cfg.ruleset,
+        platform,
+        synthetic_meta.as_ref(),
+        Some(record.kyoku_mode),
+    );
+    let search_cfg = crate::bot::janri::build_search_config(&janri_cfg);
+    let gating = janri_nn::InferenceGatingConfig {
+        deal_in_risk_penalty: janri_cfg.deal_in_penalty.max(0.0),
+        enable_all_last_minogashi_gate: janri_cfg.minogashi_gate,
+    };
+    let reviewed_seat = seat.or(record.our_seat);
+
+    tokio::task::spawn_blocking(move || {
+        crate::bot::janri::review_mjai_events(
+            &events,
+            &loaded,
+            rules,
+            ruleset_name,
+            reviewed_seat,
+            gating,
+            search_cfg.as_ref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Janri review task panicked: {e}"))?
+    .map_err(|e| format!("Janri review failed: {e:#}"))
+}
+
+/// Run a local whole-game Janri (`v1` or `v2`) review on a recorded 4p game.
+#[tauri::command]
+pub async fn janri_review_history_game(
+    history_id: String,
+    seat: Option<u8>,
+    search_worlds: Option<usize>,
+    state: State<'_, AppState>,
+) -> CmdResult<crate::bot::janri::JanriReviewReport> {
+    run_janri_history_review_inner(&history_id, seat, search_worlds, &state).await
+}
+
+/// Generate a standalone HTML Janri review report under `<history_root>/reviews/`
+/// and optionally open it in the system browser.
+#[tauri::command]
+pub async fn janri_export_review_html(
+    history_id: String,
+    seat: Option<u8>,
+    search_worlds: Option<usize>,
+    open_in_browser: bool,
+    state: State<'_, AppState>,
+) -> CmdResult<String> {
+    if !history_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || history_id.is_empty()
+    {
+        return Err(format!("invalid history_id {history_id:?}"));
+    }
+    let report = run_janri_history_review_inner(&history_id, seat, search_worlds, &state).await?;
+    let html = crate::bot::janri::render_janri_review_html(&report);
+
+    let reviews_dir = state.history_store.root().join("reviews");
+    std::fs::create_dir_all(&reviews_dir)
+        .map_err(|e| format!("create reviews dir {}: {e}", reviews_dir.display()))?;
+    let seat_tag = report
+        .reviewed_seat
+        .map(|s| format!("seat{s}"))
+        .unwrap_or_else(|| "all".to_string());
+    let out_path = reviews_dir.join(format!("{history_id}_{seat_tag}.html"));
+    std::fs::write(&out_path, html)
+        .map_err(|e| format!("write HTML report {}: {e}", out_path.display()))?;
+
+    if open_in_browser {
+        if let Err(e) = opener::open(&out_path) {
+            tracing::warn!("failed to open Janri HTML report in browser: {e}");
+        }
+    }
+    Ok(out_path.to_string_lossy().into_owned())
+}
+
 fn persist_config(config: &AppConfig, path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1977,6 +2125,9 @@ macro_rules! ipc_handlers {
             $crate::ipc::commands::native_api_subscription_result,
             $crate::ipc::commands::native_api_create_checkout,
             $crate::ipc::commands::native_api_checkout_result,
+            $crate::ipc::commands::janri_engine_status,
+            $crate::ipc::commands::janri_review_history_game,
+            $crate::ipc::commands::janri_export_review_html,
         ]
     };
 }

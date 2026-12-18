@@ -9,6 +9,7 @@
 
 pub mod api;
 pub mod install;
+pub mod janri;
 pub mod manager;
 pub mod manifest;
 pub mod native;

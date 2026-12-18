@@ -276,6 +276,131 @@ mod tests {
     }
 }
 
+/// Execution backend for the built-in native Janri engine.
+///
+/// When Akagi is built with the default `janri-libtorch` feature, a single
+/// binary embeds both `PureCpu` and `Torch` (CPU / CUDA FP32 / CUDA BF16) so
+/// users can switch between pure-CPU (e.g. while training occupies GPU VRAM)
+/// and GPU acceleration at runtime without recompiling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum JanriBackend {
+    PureCpu,
+    TorchCpu,
+    CudaFp32,
+    #[default]
+    CudaBf16,
+}
+
+/// Default weights path for Janri (auto-detects v1 or v2 from `.safetensors` metadata).
+pub const DEFAULT_JANRI_WEIGHTS_PATH: &str = "/home/john/Janri/models/janri_v1_ppo.safetensors";
+
+/// Persisted configuration for the built-in native Janri (`v1` & `v2`) engine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JanriConfig {
+    /// Path to a `.safetensors` weights file (supports `~/` expansion and
+    /// hot-reloads automatically when the file `mtime`/size changes).
+    pub weights_path: String,
+    /// Preferred inference backend (`pure_cpu`, `torch_cpu`, `cuda_fp32`, `cuda_bf16`).
+    pub backend: JanriBackend,
+    /// Target CUDA device index when using a CUDA backend.
+    pub cuda_device: usize,
+    /// Active ruleset (`"auto"`, `"mahjong-soul"`, `"mahjong-soul-tonpu"`,
+    /// `"mahjong-soul-tournament"`, `"tenhou-hanchan"`, `"tenhou-tonpu"`,
+    /// `"riichi-dev-openskill"`, `"m-league"`).
+    pub ruleset: String,
+    /// Number of 136-tile posterior worlds sampled on critical turns (`0` = fast greedy).
+    pub search_worlds: usize,
+    /// Blind rollout depth in table turns when posterior search triggers.
+    pub search_depth: usize,
+    /// Soft per-decision wall-clock budget in milliseconds for posterior search.
+    pub search_budget_ms: u64,
+    /// Number of top policy candidates evaluated per posterior world (`>= 2`).
+    pub search_top_k: usize,
+    /// Minimum policy Shannon entropy (nats) to trigger posterior search.
+    pub search_min_entropy: f32,
+    /// Maximum `p_top1 - p_top2` gap to trigger posterior search.
+    pub search_max_gap: f32,
+    /// Unconditionally trigger posterior search whenever `legal >= 2`.
+    pub search_force: bool,
+    /// Optional `AuxHidden` deal-in risk penalty scale applied during greedy selection.
+    pub deal_in_penalty: f32,
+    /// Enable All-Last 4th-place Minogashi safety gate.
+    pub minogashi_gate: bool,
+    /// Number of ranked candidates to emit in `meta.show` (clamped to `1..=10`).
+    pub top_k_show: usize,
+}
+
+impl Default for JanriConfig {
+    fn default() -> Self {
+        Self {
+            weights_path: DEFAULT_JANRI_WEIGHTS_PATH.to_string(),
+            backend: if cfg!(feature = "janri-libtorch") {
+                JanriBackend::CudaBf16
+            } else {
+                JanriBackend::PureCpu
+            },
+            cuda_device: 0,
+            ruleset: "auto".to_string(),
+            search_worlds: 0,
+            search_depth: 2,
+            search_budget_ms: 350,
+            search_top_k: 4,
+            search_min_entropy: 0.85,
+            search_max_gap: 0.22,
+            search_force: false,
+            deal_in_penalty: 0.0,
+            minogashi_gate: true,
+            top_k_show: 5,
+        }
+    }
+}
+
+impl JanriConfig {
+    /// Resolve `weights_path` with leading `~/` home expansion and fallback
+    /// lookup under `/home/john/Janri/` for relative paths.
+    pub fn resolve_weights_path(&self) -> std::path::PathBuf {
+        let trimmed = self.weights_path.trim();
+        if trimmed.is_empty() {
+            return std::path::PathBuf::new();
+        }
+        if let Some(rest) = trimmed.strip_prefix("~/") {
+            if let Some(home) = dirs::home_dir() {
+                return home.join(rest);
+            }
+        }
+        let direct = std::path::PathBuf::from(trimmed);
+        if direct.is_absolute() || direct.exists() {
+            #[cfg(windows)]
+            if trimmed.starts_with("/home/") && !direct.exists() {
+                let wsl = std::path::PathBuf::from(format!(
+                    r"\\wsl.localhost\Ubuntu{}",
+                    trimmed.replace('/', r"\")
+                ));
+                if wsl.exists() {
+                    return wsl;
+                }
+            }
+            return direct;
+        }
+        let rel_fallback = std::path::Path::new("../../Janri").join(&direct);
+        if rel_fallback.exists() {
+            return rel_fallback;
+        }
+        let janri_fallback = std::path::Path::new("/home/john/Janri").join(&direct);
+        if janri_fallback.exists() {
+            return janri_fallback;
+        }
+        direct
+    }
+
+    /// Clamped number of candidate rows to emit in `meta.show`.
+    pub fn effective_top_k_show(&self) -> usize {
+        self.top_k_show.clamp(1, 10)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BotConfig {
@@ -306,6 +431,8 @@ pub struct BotConfig {
     /// active, the native bot proxies decisions to a remote server instead of
     /// running the embedded model. See [`NativeApiConfig`].
     pub api: NativeApiConfig,
+    /// Persisted settings for the built-in native Janri (`v1` & `v2`) engine.
+    pub janri: JanriConfig,
 }
 
 impl BotConfig {
@@ -347,6 +474,41 @@ impl Default for BotConfig {
             auto_sync: true,
             dir: "mjai_bot".to_string(),
             api: NativeApiConfig::default(),
+            janri: JanriConfig::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod janri_config_tests {
+    use super::*;
+
+    #[test]
+    fn janri_config_defaults_and_tilde_expansion() {
+        let cfg = JanriConfig::default();
+        assert_eq!(cfg.ruleset, "auto");
+        assert_eq!(cfg.search_worlds, 0);
+        assert_eq!(cfg.effective_top_k_show(), 5);
+        assert!(cfg.minogashi_gate);
+
+        let tilde_cfg = JanriConfig {
+            weights_path: "~/Janri/models/janri_v1_ppo.safetensors".to_string(),
+            ..Default::default()
+        };
+        let resolved = tilde_cfg.resolve_weights_path();
+        assert!(
+            resolved.ends_with("Janri/models/janri_v1_ppo.safetensors"),
+            "unexpected resolved path: {}",
+            resolved.display()
+        );
+        if dirs::home_dir().is_some() {
+            assert!(resolved.is_absolute());
+        }
+    }
+
+    #[test]
+    fn janri_config_missing_fields_default_cleanly() {
+        let cfg: JanriConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(cfg, JanriConfig::default());
     }
 }

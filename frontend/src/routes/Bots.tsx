@@ -41,8 +41,9 @@ import type { AppConfig, BotInfo, BotSettings, NativeApiConfig } from '@/types'
 import { ManifestField } from '@/components/ManifestField'
 import { MjotLogo } from '@/components/MjotBrand'
 import { NativeApiFields } from '@/components/NativeApiFields'
+import { JanriSettingsCard } from '@/components/JanriSettingsCard'
 import { checkApiBeforeSave, persistApiConfig, withNativeBotForApi } from '@/lib/nativeApi'
-import { NATIVE_3P, NATIVE_4P, isNativeBot } from '@/lib/nativeBots'
+import { JANRI_4P, NATIVE_3P, NATIVE_4P, isBuiltinBot, isJanriBot, isNativeBot } from '@/lib/nativeBots'
 import { proxyConfigValid } from '@/lib/proxy'
 import { mergeExternal } from '@/lib/merge'
 
@@ -158,7 +159,7 @@ export function Bots() {
   }
 
   function supportsMode(bot: BotInfo, mode: '4p' | '3p'): boolean {
-    if (isNativeBot(bot.name)) return nativeModes(bot.name).includes(mode)
+    if (isBuiltinBot(bot.name)) return nativeModes(bot.name).includes(mode)
     const modes = bot.manifest?.bot.supported_modes ?? ['4p']
     return modes.includes(mode)
   }
@@ -167,6 +168,7 @@ export function Bots() {
   function botLabel(bot: BotInfo): string {
     if (bot.name === NATIVE_4P) return t('bots.native_4p')
     if (bot.name === NATIVE_3P) return t('bots.native_3p')
+    if (bot.name === JANRI_4P) return t('bots.janri_4p')
     return bot.manifest?.bot.display ?? bot.name
   }
 
@@ -188,6 +190,9 @@ export function Bots() {
           upgrade knob, while the table below is the power-user path for
           author bots. */}
       <NativeApiSettings />
+
+      {/* Local in-process Janri (v1 & v2 FTT) engine configuration. */}
+      <JanriSettingsCard onActiveChanged={refresh} />
 
       <Table>
         <TableHeader>
@@ -217,12 +222,16 @@ export function Bots() {
                   <div className="flex flex-col">
                     <span className="font-medium">{botLabel(bot)}</span>
                     <span className="text-xs text-muted-foreground font-mono">
-                      {isNativeBot(bot.name) ? t('bots.native_builtin') : bot.dir}
+                      {isBuiltinBot(bot.name)
+                        ? (isJanriBot(bot.name) ? t('janri.table_builtin_sub') : t('bots.native_builtin'))
+                        : bot.dir}
                     </span>
                   </div>
                 </TableCell>
                 <TableCell className="font-mono text-xs">
-                  {isNativeBot(bot.name) ? t('bots.native_version') : (bot.manifest?.bot.version ?? '—')}
+                  {isBuiltinBot(bot.name)
+                    ? (isJanriBot(bot.name) ? 'v1 / v2' : t('bots.native_version'))
+                    : (bot.manifest?.bot.version ?? '—')}
                 </TableCell>
                 <TableCell>{bot.manifest ? <CheckCircle2 className="h-4 w-4 text-emerald-400" /> : '—'}</TableCell>
                 <TableCell>
@@ -247,7 +256,7 @@ export function Bots() {
                   </span>
                 </TableCell>
                 <TableCell className="text-right">
-                  {isNativeBot(bot.name) ? (
+                  {isBuiltinBot(bot.name) ? (
                     <span className="text-xs text-muted-foreground">{t('bots.native_builtin')}</span>
                   ) : (
                   <div className="flex items-center justify-end gap-1">

@@ -458,6 +458,49 @@ impl BotManager {
             }
         }
 
+        // Built-in in-process Janri (`v1` & `v2`) engine — 4-player only, no Python/venv.
+        if crate::bot::janri::is_janri(&bot_name) {
+            if self.game_num_players != 4 {
+                let msg = format!(
+                    "Janri supports 4-player games only; running analysis-only for {}p.",
+                    self.game_num_players
+                );
+                warn!("{msg}");
+                self.emit_notify(Notification::info("Janri 4p only").body(msg));
+                self.runner = None;
+                self.pending.clear();
+                self.emit_status(BotStatus::Idle);
+                return Ok(());
+            }
+            self.emit_status(BotStatus::Loading {
+                bot: bot_name.clone(),
+                stage: LoadStage::Spawning,
+            });
+            match crate::bot::janri::build(
+                actor_id,
+                self.game_num_players,
+                self.config.clone(),
+                self.notify_tx.clone(),
+            )
+            .await
+            {
+                Ok(runner) => {
+                    info!(bot = %bot_name, actor_id, "native Janri bot runner constructed");
+                    self.emit_status(BotStatus::Ready {
+                        bot: bot_name.clone(),
+                        actor_id,
+                    });
+                    self.runner = Some(runner);
+                    return Ok(());
+                }
+                Err(e) => {
+                    let msg = format!("Janri bot init failed: {e:#}");
+                    self.fail_load(&bot_name, &msg, "Janri model failed to load");
+                    bail!(msg);
+                }
+            }
+        }
+
         // Rescan on each spawn so bots installed after the supervisor
         // started (Setup wizard, Install-from-GitHub) are visible. A
         // snapshot taken at supervisor-start time misses them and the

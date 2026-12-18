@@ -332,7 +332,8 @@
     "proxy_control": "代理",
     "dora": "宝牌",
     "phase": "阶段",
-    "hide_x": "隐藏 {{title}}"
+    "hide_x": "隐藏 {{title}}",
+    "janri": "Janri 神经面板"
   },
   "common": {
     "live": "实时",
@@ -808,7 +809,8 @@
       "buy_chip_done": "购买完成",
       "buy_chip_delivered": "购买完成 — 请查收邮箱",
       "buy_chip_failed": "购买失败 — 点击查看详情"
-    }
+    },
+    "janri_4p": "Janri（内置四麻 v1/v2）"
   },
   "overview": {
     "title": "总览",
@@ -1080,5 +1082,112 @@
   "overlay": {
     "close": "关闭悬浮窗",
     "empty": "等待 AI 建议…"
+  },
+  "janri": {
+    "table_builtin_sub": "内置进程内推理引擎（支持 v1 & v2 FTT）",
+    "hud_empty": "等待 Janri 决策输出… 请在「机器人」页启用 Janri（4P）并开始四麻对局。",
+    "agari": "和了",
+    "tenpai": "听牌",
+    "shanten_n": "{{n}}向听",
+    "search_pill": "搜索 {{worlds}}w · {{ms}}ms",
+    "rank_probs_title": "终局顺位概率预测",
+    "ending_title": "本局结果分布（8 类）",
+    "ending": {
+      "self_tsumo": "自摸和了",
+      "self_ron": "荣和",
+      "self_deal_in": "放铳",
+      "opp_tsumo": "被自摸",
+      "lateral_ron": "横移动",
+      "draw_tenpai": "流局听牌",
+      "draw_noten": "流局不听",
+      "abortive": "途中/流满"
+    },
+    "aux_title": "他家隐状态读取（AuxHidden）",
+    "aux": {
+      "danger": "放铳风险",
+      "waits": "听牌预测",
+      "owns": "持牌概率"
+    },
+    "danger_mode_direct": "v2 直接神经放铳概率（opp_danger_probs）",
+    "danger_mode_masked": "v1 现物过滤听牌概率（opp_wait_probs）",
+    "opp": {
+      "shimocha": "下家",
+      "toimen": "对家",
+      "kamicha": "上家"
+    },
+    "aux_none": "暂无显著高风险/高概率牌",
+    "tile_in_hand_hint": "手牌中持有 {{tile}}（{{pct}}%）",
+    "backend": {
+      "cuda_bf16": "CUDA BF16（GPU 推荐）",
+      "cuda_fp32": "CUDA FP32（GPU 精度优先）",
+      "torch_cpu": "LibTorch CPU",
+      "pure_cpu": "Pure-CPU（纯 Rust，不占显存）"
+    },
+    "settings": {
+      "title": "Janri 本地神经引擎",
+      "description": "进程内直接加载本地 .safetensors 权重，自动识别 v1 / v2 FTT 架构并支持纯 CPU / CUDA 双后端切换。",
+      "use_4p": "设为 4P 激活",
+      "probe_btn": "探测 / 重载",
+      "probe_failed": "Janri 引擎探测失败",
+      "saved": "已保存 Janri 配置",
+      "save_failed": "保存 Janri 配置失败",
+      "status_ready": "引擎已就绪",
+      "status_not_loaded": "未加载权重",
+      "libtorch_yes": "LibTorch: 已编入",
+      "libtorch_no": "LibTorch: 未编入（仅 Pure-CPU）",
+      "weights_path": "权重文件路径（.safetensors）",
+      "browse": "浏览…",
+      "weights_hint": "支持 ~/ 展开；训练生成新权重覆盖文件后，下一局自动按 mtime 热重载。",
+      "backend": "计算后端",
+      "ruleset": "规则集（AdaRMSNorm Δw）",
+      "ruleset_auto": "自动按平台与场次匹配",
+      "cuda_device": "CUDA 设备编号",
+      "search_worlds": "后验搜索世界数（0=纯策略）",
+      "search_depth": "搜索深度（巡）",
+      "search_budget_ms": "单步预算（ms）",
+      "search_top_k": "搜索候选数 Top-K",
+      "deal_in_penalty": "放铳惩罚系数",
+      "top_k_show": "HUD/浮窗候选数",
+      "minogashi_gate": "All-Last 避四见逃门控",
+      "search_force": "强制每步触发搜索",
+      "hot_reload_note": "修改权重路径或后端后保存将立即探测并刷新缓存。"
+    },
+    "review": {
+      "action_btn": "Janri 本地复盘",
+      "card_title": "Janri 本地整局复盘",
+      "offline_badge": "无需 API Key",
+      "no_4p_games": "暂无已记录的四麻历史对局。完成一局四麻后即可直接本地复盘。",
+      "dialog_title": "Janri 本地整局复盘",
+      "seat_label": "复盘视角",
+      "all_seats": "全部四家",
+      "search_worlds": "后验搜索世界数",
+      "worlds_greedy": "0（高速策略）",
+      "run_btn": "开始本地复盘",
+      "running": "复盘计算中…",
+      "export_html": "导出并在浏览器打开 HTML",
+      "exported": "已导出 Janri HTML 复盘报告",
+      "export_failed": "导出 HTML 失败",
+      "rating": "综合评分",
+      "decisions": "步决策",
+      "match_rate": "Top-1 一致率",
+      "mean_ev_loss": "平均 EV 损失",
+      "blunders": "恶手数",
+      "filter_all": "全部决策",
+      "filter_non_optimal": "仅非最优步",
+      "all_kyokus": "全部局次",
+      "col_kyoku": "局 / 巡",
+      "col_player": "实战选择",
+      "col_ai": "Janri 推荐",
+      "col_ev_loss": "EV 损失",
+      "col_severity": "评级",
+      "no_matching_decisions": "当前筛选条件下没有决策记录。",
+      "hand": "手牌",
+      "sev": {
+        "optimal": "最佳",
+        "inaccuracy": "微瑕",
+        "mistake": "疑问手",
+        "blunder": "恶手"
+      }
+    }
   }
 }

@@ -10,7 +10,7 @@
 // feature can't apply to (no API key, observer games) show no icon at all.
 
 import { useEffect, useState } from 'react'
-import { Loader2, SearchCheck, Share2, Trash2 } from 'lucide-react'
+import { Loader2, SearchCheck, Share2, Sparkles, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -40,6 +40,7 @@ import { useReviewStore } from '@/stores/reviewStore'
 import type { GameRecord, ShareEntry } from '@/types'
 
 import { GameDetailDialog } from './GameDetailDialog'
+import { JanriReviewDialog } from './JanriReviewDialog'
 
 function modeLabel(record: GameRecord, t: (k: string) => string): string {
   const players = record.num_players === 3 ? '3p' : '4p'
@@ -62,6 +63,7 @@ export function GameList({
   const { t } = useTranslation()
   const [open, setOpen] = useState<GameRecord | null>(null)
   const [reviewRec, setReviewRec] = useState<GameRecord | null>(null)
+  const [janriReviewRec, setJanriReviewRec] = useState<GameRecord | null>(null)
   const [rowBusy, setRowBusy] = useState<string | null>(null)
   const remove = useHistoryStore((s) => s.remove)
 
@@ -248,6 +250,20 @@ export function GameList({
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="inline-flex gap-0.5">
+                        {r.num_players === 4 && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={t('janri.review.action_btn')}
+                            title={t('janri.review.action_btn')}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setJanriReviewRec(r)
+                            }}
+                          >
+                            <Sparkles className="h-4 w-4 text-violet-400" />
+                          </Button>
+                        )}
                         {reviewSlot(r)}
                         <Button
                           variant="ghost"
@@ -278,12 +294,20 @@ export function GameList({
           setOpen(null)
           setReviewRec(r)
         }}
+        onJanriReview={(r) => {
+          setOpen(null)
+          setJanriReviewRec(r)
+        }}
       />
       <ReviewSubmitDialog
         open={reviewRec !== null}
         onOpenChange={(v) => !v && setReviewRec(null)}
         keyStatus={keyStatus}
         initialRecord={reviewRec}
+      />
+      <JanriReviewDialog
+        record={janriReviewRec}
+        onOpenChange={(v) => !v && setJanriReviewRec(null)}
       />
     </Card>
   )

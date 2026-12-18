@@ -332,7 +332,8 @@
     "proxy_control": "プロキシ",
     "dora": "ドラ",
     "phase": "フェーズ",
-    "hide_x": "{{title}} を非表示"
+    "hide_x": "{{title}} を非表示",
+    "janri": "Janri ニューラルHUD"
   },
   "common": {
     "live": "ライブ",
@@ -808,7 +809,8 @@
       "buy_chip_done": "購入完了",
       "buy_chip_delivered": "購入完了 — メールを確認してください",
       "buy_chip_failed": "購入失敗 — 詳細を表示"
-    }
+    },
+    "janri_4p": "Janri（内蔵 4麻 v1/v2）"
   },
   "overview": {
     "title": "概要",
@@ -1080,5 +1082,112 @@
   "overlay": {
     "close": "オーバーレイを閉じる",
     "empty": "AI の判断を待っています…"
+  },
+  "janri": {
+    "table_builtin_sub": "プロセス内蔵推論エンジン（v1 & v2 FTT 対応）",
+    "hud_empty": "Janri の出力を待機中…「ボット」で Janri (4P) を有効にして四麻対局を開始してください。",
+    "agari": "和了",
+    "tenpai": "聴牌",
+    "shanten_n": "{{n}}向聴",
+    "search_pill": "探索 {{worlds}}w · {{ms}}ms",
+    "rank_probs_title": "終局順位確率予測",
+    "ending_title": "局結果分布（8クラス）",
+    "ending": {
+      "self_tsumo": "ツモ和了",
+      "self_ron": "ロン和了",
+      "self_deal_in": "放銃",
+      "opp_tsumo": "被ツモ",
+      "lateral_ron": "横移動",
+      "draw_tenpai": "流局聴牌",
+      "draw_noten": "流局ノーテン",
+      "abortive": "途中流局/流し"
+    },
+    "aux_title": "他家隠れ状態読み（AuxHidden）",
+    "aux": {
+      "danger": "放銃危険度",
+      "waits": "待ち予測",
+      "owns": "所持確率"
+    },
+    "danger_mode_direct": "v2 直接ニューラル放銃確率（opp_danger_probs）",
+    "danger_mode_masked": "v1 現物除外待ち確率（opp_wait_probs）",
+    "opp": {
+      "shimocha": "下家",
+      "toimen": "対面",
+      "kamicha": "上家"
+    },
+    "aux_none": "特筆すべき牌なし",
+    "tile_in_hand_hint": "手牌に所持: {{tile}}（{{pct}}%）",
+    "backend": {
+      "cuda_bf16": "CUDA BF16（GPU 推奨）",
+      "cuda_fp32": "CUDA FP32（GPU 単精度）",
+      "torch_cpu": "LibTorch CPU",
+      "pure_cpu": "Pure-CPU（純Rust・VRAM不使用）"
+    },
+    "settings": {
+      "title": "Janri ローカル推論エンジン",
+      "description": "ローカルの .safetensors 重みをプロセス内で直接読み込み、v1 / v2 FTT 自動判別および Pure-CPU / CUDA 切替に対応します。",
+      "use_4p": "4P で有効化",
+      "probe_btn": "確認 / 再読込",
+      "probe_failed": "Janri エンジンの確認に失敗しました",
+      "saved": "Janri 設定を保存しました",
+      "save_failed": "Janri 設定の保存に失敗しました",
+      "status_ready": "エンジン準備完了",
+      "status_not_loaded": "未読込",
+      "libtorch_yes": "LibTorch: 組込済",
+      "libtorch_no": "LibTorch: 無効（Pure-CPUのみ）",
+      "weights_path": "重みファイル（.safetensors）",
+      "browse": "参照…",
+      "weights_hint": "~/ 展開対応。学習でファイルが更新されると次局から mtime 変化を検知して自動リロードします。",
+      "backend": "計算バックエンド",
+      "ruleset": "ルールセット（AdaRMSNorm Δw）",
+      "ruleset_auto": "プラットフォーム・卓種から自動判定",
+      "cuda_device": "CUDA デバイス番号",
+      "search_worlds": "事後探索ワールド数（0=方策のみ）",
+      "search_depth": "探索深さ（巡）",
+      "search_budget_ms": "1打あたりの予算（ms）",
+      "search_top_k": "探索候補数 Top-K",
+      "deal_in_penalty": "放銃ペナルティ係数",
+      "top_k_show": "HUD/オーバーレイ表示数",
+      "minogashi_gate": "オーラスラス回避見逃しゲート",
+      "search_force": "毎巡強制探索",
+      "hot_reload_note": "保存すると即座にエンジンを再確認・キャッシュ更新します。"
+    },
+    "review": {
+      "action_btn": "Janri ローカル牌譜検討",
+      "card_title": "Janri ローカル牌譜検討",
+      "offline_badge": "APIキー不要",
+      "no_4p_games": "記録された四麻対局がありません。四麻を1局完走するとローカル検討できます。",
+      "dialog_title": "Janri ローカル牌譜検討",
+      "seat_label": "検討対象",
+      "all_seats": "全4家",
+      "search_worlds": "事後探索ワールド数",
+      "worlds_greedy": "0（高速方策）",
+      "run_btn": "検討開始",
+      "running": "解析中…",
+      "export_html": "HTML出力してブラウザで開く",
+      "exported": "Janri HTML レポートを出力しました",
+      "export_failed": "HTML 出力に失敗しました",
+      "rating": "レーティング",
+      "decisions": "打",
+      "match_rate": "Top-1 一致率",
+      "mean_ev_loss": "平均 EV 損失",
+      "blunders": "悪手数",
+      "filter_all": "すべての選択",
+      "filter_non_optimal": "非最善手のみ",
+      "all_kyokus": "全局",
+      "col_kyoku": "局 / 巡",
+      "col_player": "実戦打牌",
+      "col_ai": "Janri 推奨",
+      "col_ev_loss": "EV 損失",
+      "col_severity": "評価",
+      "no_matching_decisions": "条件に一致する選択がありません。",
+      "hand": "手牌",
+      "sev": {
+        "optimal": "最善",
+        "inaccuracy": "疑問",
+        "mistake": "悪手寄り",
+        "blunder": "悪手"
+      }
+    }
   }
 }

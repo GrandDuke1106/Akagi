@@ -220,6 +220,177 @@ export type NativeApiConfig = {
   react_timeout_ms: number
 }
 
+/** Execution backend for the built-in native Janri (`v1` & `v2`) engine.
+ *  Mirrors `crate::config::JanriBackend`. */
+export type JanriBackend = 'pure_cpu' | 'torch_cpu' | 'cuda_fp32' | 'cuda_bf16'
+
+/** Persisted settings for the built-in native Janri engine.
+ *  Mirrors `crate::config::JanriConfig`. */
+export type JanriConfig = {
+  weights_path: string
+  backend: JanriBackend
+  cuda_device: number
+  ruleset: string
+  search_worlds: number
+  search_depth: number
+  search_budget_ms: number
+  search_top_k: number
+  search_min_entropy: number
+  search_max_gap: number
+  search_force: boolean
+  deal_in_penalty: number
+  minogashi_gate: boolean
+  top_k_show: number
+}
+
+export const DEFAULT_JANRI_CONFIG: JanriConfig = {
+  weights_path: '/home/john/Janri/models/janri_v1_ppo.safetensors',
+  backend: 'cuda_bf16',
+  cuda_device: 0,
+  ruleset: 'auto',
+  search_worlds: 0,
+  search_depth: 2,
+  search_budget_ms: 350,
+  search_top_k: 4,
+  search_min_entropy: 0.85,
+  search_max_gap: 0.22,
+  search_force: false,
+  deal_in_penalty: 0.0,
+  minogashi_gate: true,
+  top_k_show: 5,
+}
+
+/** IPC status snapshot returned by `janri_engine_status`. */
+export type JanriEngineStatus = {
+  libtorch_compiled: boolean
+  resolved_path: string
+  file_exists: boolean
+  file_size_bytes: number | null
+  mtime_ms: number | null
+  loaded: boolean
+  generation: string | null
+  d_model: number | null
+  num_layers: number | null
+  active_backend: string | null
+  fallback_reason: string | null
+  error: string | null
+}
+
+/** Posterior rollout search diagnostics inside `meta.janri.search`. */
+export type JanriSearchMeta = {
+  triggered: boolean
+  reason?: string | null
+  worlds: number
+  elapsed_ms: number
+  overrode_greedy: boolean
+}
+
+/** Neural telemetry emitted in `BotResponse.meta.janri`. */
+export type JanriHudMeta = {
+  generation: 'v1' | 'v2' | string
+  weights_name: string
+  backend: string
+  ruleset: string
+  rank_weights: [number, number, number, number]
+  hero_seat: number
+  kyoku_label: string
+  turn: number
+  shanten: number
+  expected_utility: number
+  rank_probs: [number, number, number, number]
+  v_dp: [number, number, number, number]
+  policy_entropy: number
+  search?: JanriSearchMeta | null
+  /** Absolute seats for `[Shimocha, Toimen, Kamicha]`. */
+  opp_seats: [number, number, number]
+  opp_wait_probs: [number[], number[], number[]]
+  opp_owns_probs: [number[], number[], number[]]
+  opp_danger_probs: [number[], number[], number[]]
+  danger_is_direct: boolean
+  /** `v2` 8-class kyoku ending probabilities:
+   *  `[SelfTsumo, SelfRon, SelfDealIn, OppTsumo, LateralRon, DrawTenpai, DrawNoten, Abortive]`. */
+  ending_probs?: number[] | null
+  hand_tile34_mask: number
+}
+
+export type JanriBlunderSeverity = 'optimal' | 'inaccuracy' | 'mistake' | 'blunder'
+
+export type JanriCandidateReview = {
+  action_id: number
+  label: string
+  pais: string[]
+  prob: number
+  advantage: number
+  q_value: number
+  deal_in_risk: number
+}
+
+export type JanriDecisionReview = {
+  decision_index: number
+  kyoku_index: number
+  kyoku_label: string
+  turn: number
+  seat: number
+  phase_kind: string
+  hand_tiles: string[]
+  melds_str: string
+  dora_indicators: string[]
+  scores: [number, number, number, number]
+  rank_probs: [number, number, number, number]
+  expected_utility: number
+  player_action_label: string
+  player_action_pais: string[]
+  player_prob: number
+  top_ai_action_label: string
+  top_ai_action_pais: string[]
+  top_ai_prob: number
+  is_top1_match: boolean
+  is_top2_match: boolean
+  ev_loss: number
+  severity: JanriBlunderSeverity
+  candidates: JanriCandidateReview[]
+  search_worlds_evaluated: number
+}
+
+export type JanriKyokuReviewSummary = {
+  kyoku_index: number
+  kyoku_label: string
+  decisions: number
+  top1_matches: number
+  mean_ev_loss: number
+  inaccuracies: number
+  mistakes: number
+  blunders: number
+}
+
+export type JanriReviewSummary = {
+  total_decisions: number
+  top1_matches: number
+  top2_matches: number
+  top1_match_rate: number
+  top2_match_rate: number
+  mean_ev_loss: number
+  optimal_count: number
+  inaccuracy_count: number
+  mistake_count: number
+  blunder_count: number
+  rating_score: number
+}
+
+export type JanriReviewReport = {
+  generation: string
+  weights_name: string
+  backend: string
+  ruleset_name: string
+  rank_weights: [number, number, number, number]
+  reviewed_seat: number | null
+  player_names: string[]
+  total_kyokus: number
+  summary: JanriReviewSummary
+  kyokus: JanriKyokuReviewSummary[]
+  decisions: JanriDecisionReview[]
+}
+
 /** The always-on-top suggestion overlay. Mirrors `crate::config::OverlayConfig`. */
 export type OverlayConfig = {
   enabled: boolean
@@ -259,6 +430,7 @@ export type AppConfig = {
     auto_sync: boolean
     dir: string
     api: NativeApiConfig
+    janri?: JanriConfig
   }
   capture: CaptureConfig
   autoplay: AutoplayConfig

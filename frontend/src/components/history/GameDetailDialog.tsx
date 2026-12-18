@@ -4,7 +4,7 @@
 
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ExternalLink, Loader2, SearchCheck, Share2 } from 'lucide-react'
+import { ExternalLink, Loader2, SearchCheck, Share2, Sparkles } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -36,12 +36,15 @@ export function GameDetailDialog({
   record,
   onOpenChange,
   onReview,
+  onJanriReview,
 }: {
   record: GameRecord | null
   onOpenChange: (open: boolean) => void
   /** Open the review submit flow for this game (the caller closes this
    *  dialog first — stacked modals would bury the confirm step). */
   onReview?: (record: GameRecord) => void
+  /** Open the local Janri whole-game review dialog (4p only, no API key needed). */
+  onJanriReview?: (record: GameRecord) => void
 }) {
   const { t } = useTranslation()
   const open = record !== null
@@ -115,7 +118,11 @@ export function GameDetailDialog({
               </Section>
             )}
 
-            <ReviewSection record={record} onReview={onReview} />
+            <ReviewSection
+              record={record}
+              onReview={onReview}
+              onJanriReview={onJanriReview}
+            />
 
             <Section title={t('history.detail.final')}>
               <Table>
@@ -203,9 +210,11 @@ export function GameDetailDialog({
 function ReviewSection({
   record,
   onReview,
+  onJanriReview,
 }: {
   record: GameRecord
   onReview?: (record: GameRecord) => void
+  onJanriReview?: (record: GameRecord) => void
 }) {
   const { t } = useTranslation()
   const status = useGameReviewStatus(record)
@@ -213,7 +222,8 @@ function ReviewSection({
   const reshare = useReviewStore((s) => s.reshare)
   const [busy, setBusy] = useState(false)
 
-  if (status.kind === 'hidden') return null
+  const canJanri = record.num_players === 4 && !!onJanriReview
+  if (status.kind === 'hidden' && !canJanri) return null
 
   const openShare = async () => {
     if (status.kind !== 'reviewed') return
@@ -232,8 +242,19 @@ function ReviewSection({
 
   return (
     <Section title={t('review.title')}>
-      <div className="flex items-center gap-2">
-        {status.kind === 'none' ? (
+      <div className="flex flex-wrap items-center gap-2">
+        {canJanri && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onJanriReview(record)}
+            className="gap-1.5"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+            {t('janri.review.action_btn')}
+          </Button>
+        )}
+        {status.kind === 'hidden' ? null : status.kind === 'none' ? (
           onReview && (
             <Button
               variant="outline"

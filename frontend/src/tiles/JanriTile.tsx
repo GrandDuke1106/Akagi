@@ -81,6 +81,13 @@ export function JanriTile({ bp }: { bp: Breakpoint }) {
   }, [hud, auxTab])
 
   const isV2 = hud?.generation === 'v2'
+  const numPlayers = hud?.num_players === 3 ? 3 : 4
+  const activeRankProbs = hud ? hud.rank_probs.slice(0, numPlayers) : []
+  const oppIndices = numPlayers === 3 ? ([0, 1] as const) : ([0, 1, 2] as const)
+  const oppLabelKeys =
+    numPlayers === 3
+      ? (['janri.opp.shimocha', 'janri.opp.kamicha'] as const)
+      : OPP_KEYS
   const endingProbs =
     hud?.ending_probs && hud.ending_probs.length === 8 ? hud.ending_probs : null
 
@@ -153,8 +160,8 @@ export function JanriTile({ bp }: { bp: Breakpoint }) {
                 {hud.expected_utility.toFixed(3)} · H {hud.policy_entropy.toFixed(2)}
               </span>
             </div>
-            <div className="grid grid-cols-4 gap-1.5">
-              {hud.rank_probs.map((p, idx) => {
+            <div className={`grid ${numPlayers === 3 ? 'grid-cols-3' : 'grid-cols-4'} gap-1.5`}>
+              {activeRankProbs.map((p, idx) => {
                 const pct = Math.max(0, Math.min(100, p * 100))
                 return (
                   <div key={idx} className="space-y-0.5">
@@ -250,7 +257,7 @@ export function JanriTile({ bp }: { bp: Breakpoint }) {
               )}
 
               <div className="space-y-1.5">
-                {[0, 1, 2].map((oppIdx) => {
+                {oppIndices.map((oppIdx) => {
                   const row = auxMatrix[oppIdx] ?? []
                   const ranked = row
                     .map((prob, tile) => ({ tile, prob }))
@@ -265,7 +272,7 @@ export function JanriTile({ bp }: { bp: Breakpoint }) {
                     >
                       <div className="flex items-center justify-between text-[10px]">
                         <span className="font-medium">
-                          {t(OPP_KEYS[oppIdx])} (P{hud.opp_seats[oppIdx] ?? oppIdx})
+                          {t(oppLabelKeys[oppIdx] ?? OPP_KEYS[oppIdx])} (P{hud.opp_seats[oppIdx] ?? oppIdx})
                         </span>
                         <span className="font-mono text-muted-foreground">
                           max {(peak * 100).toFixed(1)}%

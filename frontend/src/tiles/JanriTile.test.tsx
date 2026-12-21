@@ -138,4 +138,31 @@ describe('JanriTile', () => {
       screen.getByText('janri.search_pill:{"worlds":16,"ms":42}'),
     ).toBeTruthy()
   })
+
+  it('renders 3 placement bars and 2 opponents (Shimocha & Kamicha) in 3-player Sanma mode', () => {
+    useNotifyStore.getState().pushResponse({
+      type: 'kita',
+      actor: 0,
+      pai: 'N',
+      meta: {
+        janri: makeHud({
+          generation: 'v2',
+          num_players: 3,
+          ruleset: 'mahjong-soul-sanma',
+          rank_probs: [0.42, 0.33, 0.25, 0.0],
+          opp_seats: [1, 2, 3],
+          danger_is_direct: true,
+        }),
+      },
+    })
+
+    render(<JanriTile bp="lg" />)
+    expect(screen.getByText('mahjong-soul-sanma')).toBeTruthy()
+    expect(screen.getByText('history.stat.rank1')).toBeTruthy()
+    expect(screen.getByText('history.stat.rank3')).toBeTruthy()
+    expect(screen.queryByText('history.stat.rank4')).toBeNull()
+    expect(screen.getByText('janri.opp.shimocha (P1)')).toBeTruthy()
+    expect(screen.getByText('janri.opp.kamicha (P2)')).toBeTruthy()
+    expect(screen.queryByText(/janri\.opp\.toimen/)).toBeNull()
+  })
 })

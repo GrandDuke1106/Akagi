@@ -29,6 +29,7 @@ struct CacheKey {
 pub struct LoadedJanriEngine {
     pub engine: Arc<InferenceEngine>,
     pub generation: ModelGeneration,
+    pub num_players: u8,
     pub d_model: usize,
     pub num_layers: usize,
     pub weights_path: PathBuf,
@@ -44,10 +45,14 @@ struct CachedEntry {
     loaded: LoadedJanriEngine,
 }
 
-static ENGINE_CACHE: OnceLock<Mutex<Option<CachedEntry>>> = OnceLock::new();
+/// Up to 2 live checkpoints kept resident simultaneously so alternating 4P and
+/// 3P Sanma sessions (or probing both slots in Settings) never evict each other.
+const MAX_CACHED_ENGINES: usize = 2;
 
-fn cache_lock() -> &'static Mutex<Option<CachedEntry>> {
-    ENGINE_CACHE.get_or_init(|| Mutex::new(None))
+static ENGINE_CACHE: OnceLock<Mutex<Vec<CachedEntry>>> = OnceLock::new();
+
+fn cache_lock() -> &'static Mutex<Vec<CachedEntry>> {
+    ENGINE_CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(MAX_CACHED_ENGINES)))
 }
 
 /// IPC status snapshot returned by `janri_engine_status`.
@@ -60,11 +65,22 @@ pub struct JanriEngineStatus {
     pub mtime_ms: Option<i64>,
     pub loaded: bool,
     pub generation: Option<String>,
+    pub model_num_players: Option<u8>,
     pub d_model: Option<usize>,
     pub num_layers: Option<usize>,
     pub active_backend: Option<String>,
     pub fallback_reason: Option<String>,
     pub error: Option<String>,
+    /// Optional 3-player Sanma dedicated checkpoint status when `weights_path_3p` is set.
+    pub configured_3p: bool,
+    pub resolved_path_3p: String,
+    pub loaded_3p: bool,
+    pub generation_3p: Option<String>,
+    pub model_num_players_3p: Option<u8>,
+    pub d_model_3p: Option<usize>,
+    pub num_layers_3p: Option<usize>,
+    pub file_size_bytes_3p: Option<u64>,
+    pub error_3p: Option<String>,
 }
 
 fn system_time_to_ms(t: Option<SystemTime>) -> Option<i64> {
@@ -164,27 +180,54 @@ fn instantiate_engine(
     }
 }
 
-/// Synchronously fetch or hot-reload the cached Janri engine.
-pub fn get_or_load_engine_blocking(cfg: &JanriConfig) -> Result<LoadedJanriEngine> {
-    let resolved = cfg.resolve_weights_path();
+fn validate_loaded_for_players(loaded: &LoadedJanriEngine, expected_players: u8) -> Result<()> {
+    if expected_players == 3 {
+        if loaded.generation == ModelGeneration::V1 {
+            bail!(
+                "3-player Sanma requires a Janri v2 FTT checkpoint, but '{}' is Janri v1 (4P-only). Configure a 3P v2 .safetensors file in Bots → Janri settings.",
+                loaded.weights_name
+            );
+        }
+        if loaded.num_players != 3 {
+            bail!(
+                "3-player Sanma requires a 3P Janri v2 checkpoint (num_players=3), but '{}' was trained for {}P. Configure 3P Weights File in Bots → Janri settings.",
+                loaded.weights_name,
+                loaded.num_players
+            );
+        }
+    } else if expected_players == 4 && loaded.num_players == 3 {
+        bail!(
+            "4-player match requires a 4P Janri checkpoint (num_players=4), but '{}' is a 3P Sanma checkpoint.",
+            loaded.weights_name
+        );
+    }
+    Ok(())
+}
+
+fn load_engine_from_resolved_path(
+    resolved: &Path,
+    backend: JanriBackend,
+    cuda_device: usize,
+) -> Result<LoadedJanriEngine> {
     if resolved.as_os_str().is_empty() {
         bail!("Janri weights_path is empty — select a .safetensors checkpoint in Bots settings");
     }
-    let (canonical_path, file_len, mtime) = file_fingerprint(&resolved)?;
+    let (canonical_path, file_len, mtime) = file_fingerprint(resolved)?;
     let key = CacheKey {
         canonical_path: canonical_path.clone(),
         file_len,
         mtime,
-        requested_backend: cfg.backend,
-        cuda_device: cfg.cuda_device,
+        requested_backend: backend,
+        cuda_device,
     };
 
     {
-        let guard = cache_lock().lock().expect("janri cache lock poisoned");
-        if let Some(entry) = guard.as_ref() {
-            if entry.key == key {
-                return Ok(entry.loaded.clone());
-            }
+        let mut guard = cache_lock().lock().expect("janri cache lock poisoned");
+        if let Some(pos) = guard.iter().position(|e| e.key == key) {
+            let entry = guard.remove(pos);
+            let loaded = entry.loaded.clone();
+            guard.push(entry);
+            return Ok(loaded);
         }
     }
 
@@ -192,11 +235,12 @@ pub fn get_or_load_engine_blocking(cfg: &JanriConfig) -> Result<LoadedJanriEngin
         .with_context(|| format!("failed to load Janri weights from {}", canonical_path.display()))?;
     let model_cfg = weights.config.clone();
     let generation = model_cfg.generation;
+    let model_num_players = model_cfg.num_players;
     let d_model = model_cfg.d_model;
     let num_layers = model_cfg.num_layers;
 
     let (engine, actual_backend, fallback_reason) =
-        instantiate_engine(weights, cfg.backend, cfg.cuda_device);
+        instantiate_engine(weights, backend, cuda_device);
     let weights_name = canonical_path
         .file_name()
         .and_then(|s| s.to_str())
@@ -206,6 +250,7 @@ pub fn get_or_load_engine_blocking(cfg: &JanriConfig) -> Result<LoadedJanriEngin
     info!(
         weights = %canonical_path.display(),
         generation = generation.as_str(),
+        num_players = model_num_players,
         d_model,
         num_layers,
         backend = %actual_backend,
@@ -215,6 +260,7 @@ pub fn get_or_load_engine_blocking(cfg: &JanriConfig) -> Result<LoadedJanriEngin
     let loaded = LoadedJanriEngine {
         engine: Arc::new(engine),
         generation,
+        num_players: model_num_players,
         d_model,
         num_layers,
         weights_path: canonical_path,
@@ -226,23 +272,55 @@ pub fn get_or_load_engine_blocking(cfg: &JanriConfig) -> Result<LoadedJanriEngin
     };
 
     let mut guard = cache_lock().lock().expect("janri cache lock poisoned");
-    *guard = Some(CachedEntry {
+    guard.retain(|e| e.loaded.weights_path != loaded.weights_path);
+    if guard.len() >= MAX_CACHED_ENGINES {
+        guard.remove(0);
+    }
+    guard.push(CachedEntry {
         key,
         loaded: loaded.clone(),
     });
     Ok(loaded)
 }
 
-/// Async wrapper around [`get_or_load_engine_blocking`] running on Tokio's
-/// blocking thread pool so weight loading / CUDA init never stalls capture.
+/// Synchronously fetch or hot-reload the cached 4-player Janri engine.
+pub fn get_or_load_engine_blocking(cfg: &JanriConfig) -> Result<LoadedJanriEngine> {
+    get_or_load_engine_for_players_blocking(cfg, 4)
+}
+
+/// Synchronously fetch or hot-reload the cached Janri engine for `num_players` (`4` or `3`),
+/// validating that the loaded checkpoint matches the requested player count.
+pub fn get_or_load_engine_for_players_blocking(
+    cfg: &JanriConfig,
+    num_players: u8,
+) -> Result<LoadedJanriEngine> {
+    let resolved = cfg.resolve_weights_path_for(num_players);
+    let loaded = load_engine_from_resolved_path(&resolved, cfg.backend, cfg.cuda_device)?;
+    validate_loaded_for_players(&loaded, num_players)?;
+    Ok(loaded)
+}
+
+/// Async wrapper around [`get_or_load_engine_blocking`] (4-player slot).
 pub async fn get_or_load_engine(
     cfg: &JanriConfig,
     notify_tx: Option<&NotifyBus>,
 ) -> Result<LoadedJanriEngine> {
+    get_or_load_engine_for_players(cfg, 4, notify_tx).await
+}
+
+/// Async wrapper around [`get_or_load_engine_for_players_blocking`] running on
+/// Tokio's blocking thread pool so weight loading / CUDA init never stalls capture.
+pub async fn get_or_load_engine_for_players(
+    cfg: &JanriConfig,
+    num_players: u8,
+    notify_tx: Option<&NotifyBus>,
+) -> Result<LoadedJanriEngine> {
     let cfg_owned = cfg.clone();
-    let loaded = tokio::task::spawn_blocking(move || get_or_load_engine_blocking(&cfg_owned))
-        .await
-        .context("janri engine load task panicked")??;
+    let loaded = tokio::task::spawn_blocking(move || {
+        get_or_load_engine_for_players_blocking(&cfg_owned, num_players)
+    })
+    .await
+    .context("janri engine load task panicked")??;
     if let (Some(tx), Some(reason)) = (notify_tx, &loaded.fallback_reason) {
         let _ = tx.send(
             Notification::warn("Janri backend fallback")
@@ -253,11 +331,59 @@ pub async fn get_or_load_engine(
     Ok(loaded)
 }
 
-/// Probe and warm the configured Janri checkpoint for the Bots UI status badge.
+/// Probe and warm the configured Janri checkpoint(s) for the Bots UI status badge.
 pub async fn probe_engine_status(cfg: &JanriConfig) -> JanriEngineStatus {
     let libtorch_compiled = cfg!(feature = "janri-libtorch");
     let resolved = cfg.resolve_weights_path();
     let resolved_str = resolved.to_string_lossy().into_owned();
+
+    let configured_3p = !cfg.weights_path_3p.trim().is_empty();
+    let resolved_3p = if configured_3p {
+        cfg.resolve_weights_path_for(3)
+    } else {
+        PathBuf::new()
+    };
+    let resolved_path_3p = resolved_3p.to_string_lossy().into_owned();
+
+    let mut loaded_3p = false;
+    let mut generation_3p = None;
+    let mut model_num_players_3p = None;
+    let mut d_model_3p = None;
+    let mut num_layers_3p = None;
+    let mut file_size_bytes_3p = None;
+    let mut error_3p = None;
+
+    if configured_3p {
+        match std::fs::metadata(&resolved_3p) {
+            Ok(m) if m.is_file() => {
+                file_size_bytes_3p = Some(m.len());
+                let cfg_3p = cfg.clone();
+                let res_3p = tokio::task::spawn_blocking(move || {
+                    get_or_load_engine_for_players_blocking(&cfg_3p, 3)
+                })
+                .await;
+                match res_3p {
+                    Ok(Ok(l3)) => {
+                        loaded_3p = true;
+                        generation_3p = Some(l3.generation.as_str().to_string());
+                        model_num_players_3p = Some(l3.num_players);
+                        d_model_3p = Some(l3.d_model);
+                        num_layers_3p = Some(l3.num_layers);
+                        file_size_bytes_3p = Some(l3.file_size_bytes);
+                    }
+                    Ok(Err(e)) => {
+                        error_3p = Some(format!("{e:#}"));
+                    }
+                    Err(e) => {
+                        error_3p = Some(format!("3p probe panicked: {e}"));
+                    }
+                }
+            }
+            _ => {
+                error_3p = Some(format!("3P weights file not found: {resolved_path_3p}"));
+            }
+        }
+    }
 
     if resolved.as_os_str().is_empty() {
         return JanriEngineStatus {
@@ -268,11 +394,21 @@ pub async fn probe_engine_status(cfg: &JanriConfig) -> JanriEngineStatus {
             mtime_ms: None,
             loaded: false,
             generation: None,
+            model_num_players: None,
             d_model: None,
             num_layers: None,
             active_backend: None,
             fallback_reason: None,
             error: Some("Weights path is empty".to_string()),
+            configured_3p,
+            resolved_path_3p,
+            loaded_3p,
+            generation_3p,
+            model_num_players_3p,
+            d_model_3p,
+            num_layers_3p,
+            file_size_bytes_3p,
+            error_3p,
         };
     }
 
@@ -287,20 +423,36 @@ pub async fn probe_engine_status(cfg: &JanriConfig) -> JanriEngineStatus {
                 mtime_ms: None,
                 loaded: false,
                 generation: None,
+                model_num_players: None,
                 d_model: None,
                 num_layers: None,
                 active_backend: None,
                 fallback_reason: None,
                 error: Some(format!("Weights file not found: {resolved_str}")),
+                configured_3p,
+                resolved_path_3p,
+                loaded_3p,
+                generation_3p,
+                model_num_players_3p,
+                d_model_3p,
+                num_layers_3p,
+                file_size_bytes_3p,
+                error_3p,
             };
         }
     };
 
     let file_size_bytes = Some(meta.len());
     let mtime_ms = system_time_to_ms(meta.modified().ok());
+    let cfg_main = cfg.clone();
+    let probe_res = tokio::task::spawn_blocking(move || {
+        let path = cfg_main.resolve_weights_path();
+        load_engine_from_resolved_path(&path, cfg_main.backend, cfg_main.cuda_device)
+    })
+    .await;
 
-    match get_or_load_engine(cfg, None).await {
-        Ok(loaded) => JanriEngineStatus {
+    match probe_res {
+        Ok(Ok(loaded)) => JanriEngineStatus {
             libtorch_compiled,
             resolved_path: loaded.weights_path.to_string_lossy().into_owned(),
             file_exists: true,
@@ -308,11 +460,45 @@ pub async fn probe_engine_status(cfg: &JanriConfig) -> JanriEngineStatus {
             mtime_ms: loaded.mtime_ms,
             loaded: true,
             generation: Some(loaded.generation.as_str().to_string()),
+            model_num_players: Some(loaded.num_players),
             d_model: Some(loaded.d_model),
             num_layers: Some(loaded.num_layers),
             active_backend: Some(loaded.actual_backend),
             fallback_reason: loaded.fallback_reason,
             error: None,
+            configured_3p,
+            resolved_path_3p,
+            loaded_3p,
+            generation_3p,
+            model_num_players_3p,
+            d_model_3p,
+            num_layers_3p,
+            file_size_bytes_3p,
+            error_3p,
+        },
+        Ok(Err(e)) => JanriEngineStatus {
+            libtorch_compiled,
+            resolved_path: resolved_str,
+            file_exists: true,
+            file_size_bytes,
+            mtime_ms,
+            loaded: false,
+            generation: None,
+            model_num_players: None,
+            d_model: None,
+            num_layers: None,
+            active_backend: None,
+            fallback_reason: None,
+            error: Some(format!("{e:#}")),
+            configured_3p,
+            resolved_path_3p,
+            loaded_3p,
+            generation_3p,
+            model_num_players_3p,
+            d_model_3p,
+            num_layers_3p,
+            file_size_bytes_3p,
+            error_3p,
         },
         Err(e) => JanriEngineStatus {
             libtorch_compiled,
@@ -322,11 +508,21 @@ pub async fn probe_engine_status(cfg: &JanriConfig) -> JanriEngineStatus {
             mtime_ms,
             loaded: false,
             generation: None,
+            model_num_players: None,
             d_model: None,
             num_layers: None,
             active_backend: None,
             fallback_reason: None,
-            error: Some(format!("{e:#}")),
+            error: Some(format!("probe panicked: {e}")),
+            configured_3p,
+            resolved_path_3p,
+            loaded_3p,
+            generation_3p,
+            model_num_players_3p,
+            d_model_3p,
+            num_layers_3p,
+            file_size_bytes_3p,
+            error_3p,
         },
     }
 }

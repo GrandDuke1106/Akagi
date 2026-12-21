@@ -810,7 +810,7 @@
       "buy_chip_delivered": "购买完成 — 请查收邮箱",
       "buy_chip_failed": "购买失败 — 点击查看详情"
     },
-    "janri_4p": "Janri（内置四麻 v1/v2）"
+    "janri_4p": "Janri（内置四麻/三麻 v1/v2）"
   },
   "overview": {
     "title": "总览",
@@ -1084,8 +1084,8 @@
     "empty": "等待 AI 建议…"
   },
   "janri": {
-    "table_builtin_sub": "内置进程内推理引擎（支持 v1 & v2 FTT）",
-    "hud_empty": "等待 Janri 决策输出… 请在「机器人」页启用 Janri（4P）并开始四麻对局。",
+    "table_builtin_sub": "内置进程内推理引擎（支持四麻/三麻 v1 & v2 FTT）",
+    "hud_empty": "等待 Janri 决策输出… 请在「机器人」页启用 Janri（4P / 3P）并开始对局。",
     "agari": "和了",
     "tenpai": "听牌",
     "shanten_n": "{{n}}向听",
@@ -1127,6 +1127,7 @@
       "title": "Janri 本地神经引擎",
       "description": "进程内直接加载本地 .safetensors 权重，自动识别 v1 / v2 FTT 架构并支持纯 CPU / CUDA 双后端切换。",
       "use_4p": "设为 4P 激活",
+      "use_3p": "设为 3P 激活",
       "probe_btn": "探测 / 重载",
       "probe_failed": "Janri 引擎探测失败",
       "saved": "已保存 Janri 配置",
@@ -1135,9 +1136,11 @@
       "status_not_loaded": "未加载权重",
       "libtorch_yes": "LibTorch: 已编入",
       "libtorch_no": "LibTorch: 未编入（仅 Pure-CPU）",
-      "weights_path": "权重文件路径（.safetensors）",
+      "weights_path": "四麻（4P）权重文件路径（.safetensors）",
+      "weights_path_3p": "三麻（3P Sanma）权重文件路径（可选，需 v2 3P .safetensors）",
       "browse": "浏览…",
       "weights_hint": "支持 ~/ 展开；训练生成新权重覆盖文件后，下一局自动按 mtime 热重载。",
+      "weights_3p_hint": "进行三麻对局或三麻复盘时自动选用（留空则回退至上方主权重并校验 3P 架构）。",
       "backend": "计算后端",
       "ruleset": "规则集（AdaRMSNorm Δw）",
       "ruleset_auto": "自动按平台与场次匹配",
@@ -1148,7 +1151,7 @@
       "search_top_k": "搜索候选数 Top-K",
       "deal_in_penalty": "放铳惩罚系数",
       "top_k_show": "HUD/浮窗候选数",
-      "minogashi_gate": "All-Last 避四见逃门控",
+      "minogashi_gate": "All-Last 避拉斯见逃门控",
       "search_force": "强制每步触发搜索",
       "hot_reload_note": "修改权重路径或后端后保存将立即探测并刷新缓存。"
     },
@@ -1156,10 +1159,10 @@
       "action_btn": "Janri 本地复盘",
       "card_title": "Janri 本地整局复盘",
       "offline_badge": "无需 API Key",
-      "no_4p_games": "暂无已记录的四麻历史对局。完成一局四麻后即可直接本地复盘。",
+      "no_4p_games": "暂无已记录的四麻或三麻历史对局。完成一局对局后即可直接本地复盘。",
       "dialog_title": "Janri 本地整局复盘",
       "seat_label": "复盘视角",
-      "all_seats": "全部四家",
+      "all_seats": "全部席位",
       "search_worlds": "后验搜索世界数",
       "worlds_greedy": "0（高速策略）",
       "run_btn": "开始本地复盘",

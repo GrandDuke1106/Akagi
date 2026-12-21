@@ -810,7 +810,7 @@
       "buy_chip_delivered": "Purchase complete — check your email",
       "buy_chip_failed": "Purchase failed — click for details"
     },
-    "janri_4p": "Janri (Built-in 4P v1/v2)"
+    "janri_4p": "Janri (Built-in 4P/3P v1/v2)"
   },
   "overview": {
     "title": "Overview",
@@ -1084,8 +1084,8 @@
     "empty": "Waiting for the bot…"
   },
   "janri": {
-    "table_builtin_sub": "In-process native engine (v1 & v2 FTT)",
-    "hud_empty": "Waiting for Janri telemetry… Activate Janri (4P) in Bots and start a 4-player match.",
+    "table_builtin_sub": "In-process native engine (4P/3P Sanma, v1 & v2 FTT)",
+    "hud_empty": "Waiting for Janri telemetry… Activate Janri (4P / 3P) in Bots and start a match.",
     "agari": "Win",
     "tenpai": "Tenpai",
     "shanten_n": "{{n}}-shanten",
@@ -1127,6 +1127,7 @@
       "title": "Janri Local Neural Engine",
       "description": "Runs local .safetensors checkpoints in-process with automatic v1 / v2 FTT detection and Pure-CPU / CUDA backend switching.",
       "use_4p": "Active for 4P",
+      "use_3p": "Active for 3P",
       "probe_btn": "Probe / Reload",
       "probe_failed": "Janri engine probe failed",
       "saved": "Janri settings saved",
@@ -1135,9 +1136,11 @@
       "status_not_loaded": "Not Loaded",
       "libtorch_yes": "LibTorch: Compiled",
       "libtorch_no": "LibTorch: Disabled (Pure-CPU only)",
-      "weights_path": "Weights File (.safetensors)",
+      "weights_path": "4-Player Weights File (.safetensors)",
+      "weights_path_3p": "3-Player Sanma Weights File (optional, v2 3P .safetensors)",
       "browse": "Browse…",
       "weights_hint": "Supports ~/ expansion; automatically hot-reloads on the next match when the file mtime changes.",
+      "weights_3p_hint": "Used automatically for 3-player Sanma matches & local review (if empty, falls back to the main weights file).",
       "backend": "Execution Backend",
       "ruleset": "Ruleset (AdaRMSNorm Δw)",
       "ruleset_auto": "Auto-match platform & lobby",
@@ -1156,10 +1159,10 @@
       "action_btn": "Janri Local Review",
       "card_title": "Janri Local Whole-Game Review",
       "offline_badge": "No API Key Required",
-      "no_4p_games": "No recorded 4-player games yet. Finish a 4p match to run local review.",
+      "no_4p_games": "No recorded 4-player or 3-player games yet. Finish a match to run local review.",
       "dialog_title": "Janri Local Review",
       "seat_label": "Perspective",
-      "all_seats": "All 4 Seats",
+      "all_seats": "All Seats",
       "search_worlds": "Posterior Search Worlds",
       "worlds_greedy": "0 (Fast Policy)",
       "run_btn": "Run Review",

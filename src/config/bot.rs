@@ -299,9 +299,13 @@ pub const DEFAULT_JANRI_WEIGHTS_PATH: &str = "/home/john/Janri/models/janri_v1_p
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JanriConfig {
-    /// Path to a `.safetensors` weights file (supports `~/` expansion and
-    /// hot-reloads automatically when the file `mtime`/size changes).
+    /// Path to the 4-player `.safetensors` weights file (supports `~/` expansion
+    /// and hot-reloads automatically when the file `mtime`/size changes).
     pub weights_path: String,
+    /// Optional path to a 3-player Sanma `Janri v2` `.safetensors` weights file
+    /// (`num_players = 3`). When empty, 3-player games fall back to `weights_path`.
+    #[serde(default)]
+    pub weights_path_3p: String,
     /// Preferred inference backend (`pure_cpu`, `torch_cpu`, `cuda_fp32`, `cuda_bf16`).
     pub backend: JanriBackend,
     /// Target CUDA device index when using a CUDA backend.
@@ -336,6 +340,7 @@ impl Default for JanriConfig {
     fn default() -> Self {
         Self {
             weights_path: DEFAULT_JANRI_WEIGHTS_PATH.to_string(),
+            weights_path_3p: String::new(),
             backend: if cfg!(feature = "janri-libtorch") {
                 JanriBackend::CudaBf16
             } else {
@@ -358,10 +363,8 @@ impl Default for JanriConfig {
 }
 
 impl JanriConfig {
-    /// Resolve `weights_path` with leading `~/` home expansion and fallback
-    /// lookup under `/home/john/Janri/` for relative paths.
-    pub fn resolve_weights_path(&self) -> std::path::PathBuf {
-        let trimmed = self.weights_path.trim();
+    fn resolve_single_weights_path(raw: &str) -> std::path::PathBuf {
+        let trimmed = raw.trim();
         if trimmed.is_empty() {
             return std::path::PathBuf::new();
         }
@@ -393,6 +396,22 @@ impl JanriConfig {
             return janri_fallback;
         }
         direct
+    }
+
+    /// Resolve 4-player `weights_path` with leading `~/` home expansion and
+    /// fallback lookup under `/home/john/Janri/` for relative paths.
+    pub fn resolve_weights_path(&self) -> std::path::PathBuf {
+        Self::resolve_single_weights_path(&self.weights_path)
+    }
+
+    /// Resolve the `.safetensors` weights path for `num_players` (`3` uses
+    /// `weights_path_3p` when non-empty, falling back to `weights_path`).
+    pub fn resolve_weights_path_for(&self, num_players: u8) -> std::path::PathBuf {
+        if num_players == 3 && !self.weights_path_3p.trim().is_empty() {
+            Self::resolve_single_weights_path(&self.weights_path_3p)
+        } else {
+            self.resolve_weights_path()
+        }
     }
 
     /// Clamped number of candidate rows to emit in `meta.show`.

@@ -14,7 +14,10 @@ pub mod meta;
 pub mod review;
 pub mod session;
 
-pub use cache::{get_or_load_engine, probe_engine_status, JanriEngineStatus, LoadedJanriEngine};
+pub use cache::{
+    get_or_load_engine, get_or_load_engine_for_players, probe_engine_status, JanriEngineStatus,
+    LoadedJanriEngine,
+};
 pub use meta::{JanriHudMeta, JanriSearchMeta};
 pub use review::{
     render_janri_review_html, review_mjai_events, JanriBlunderSeverity, JanriCandidateReview,
@@ -24,10 +27,10 @@ pub use session::{build, JanriBot};
 
 use crate::config::Platform;
 use crate::schema::{GameMeta, KyokuMode, MatchInfo, MjaiEvent as AkagiEvent};
-use janri_core::{MjaiEvent as JanriEvent, RulesetConfig};
+use janri_core::{MjaiEvent as JanriEvent, RankWeights, RulesetConfig};
 use janri_search::{BeliefSamplerConfig, SearchConfig, SearchTriggerConfig};
 
-/// Reserved built-in bot identifier for the in-process Janri 4-player engine.
+/// Reserved built-in bot identifier for the in-process Janri (`v1` 4P & `v2` 4P/3P) engine.
 pub const JANRI_4P: &str = "janri";
 
 /// Whether `name` selects the built-in native Janri engine.
@@ -35,20 +38,76 @@ pub fn is_janri(name: &str) -> bool {
     name == JANRI_4P
 }
 
-/// Resolve a configured Janri ruleset name (or `"auto"`) to a canonical label
-/// and [`RulesetConfig`], taking into account Akagi's active platform, live
-/// [`GameMeta`], or historical [`KyokuMode`].
+/// Resolve a configured Janri ruleset name (or `"auto"`) for a 4-player game.
 pub fn resolve_ruleset(
     spec: &str,
     platform: Platform,
     game_meta: Option<&GameMeta>,
     kyoku_mode: Option<KyokuMode>,
 ) -> (&'static str, RulesetConfig) {
-    match spec.trim().to_ascii_lowercase().as_str() {
-        "mahjong-soul" | "majsoul" | "mahjong-soul-hanchan" => {
-            ("mahjong-soul", RulesetConfig::mahjong_soul_hanchan())
-        }
-        "mahjong-soul-tonpu" | "majsoul-tonpu" => {
+    resolve_ruleset_for_players(spec, 4, platform, game_meta, kyoku_mode)
+}
+
+/// Resolve a configured Janri ruleset name (or `"auto"`) for `num_players` (`4` or `3`),
+/// ensuring the returned [`RulesetConfig`] always matches `num_players` even if the user
+/// left a 4P preset selected when entering a 3P Sanma match (or vice versa).
+pub fn resolve_ruleset_for_players(
+    spec: &str,
+    num_players: u8,
+    platform: Platform,
+    game_meta: Option<&GameMeta>,
+    kyoku_mode: Option<KyokuMode>,
+) -> (&'static str, RulesetConfig) {
+    let lowered = spec.trim().to_ascii_lowercase();
+    if num_players == 3 {
+        return match lowered.as_str() {
+            "mahjong-soul-sanma" | "majsoul-sanma" | "mahjong-soul-sanma-hanchan"
+            | "mahjong-soul" | "majsoul" | "mahjong-soul-hanchan" => (
+                "mahjong-soul-sanma",
+                RulesetConfig::mahjong_soul_sanma_hanchan(),
+            ),
+            "mahjong-soul-sanma-tonpu"
+            | "majsoul-sanma-tonpu"
+            | "mahjong-soul-tonpu"
+            | "majsoul-tonpu" => {
+                let mut r = RulesetConfig::mahjong_soul_sanma_hanchan();
+                r.base_rounds = 3;
+                ("mahjong-soul-sanma-tonpu", r)
+            }
+            "mahjong-soul-sanma-marudori" | "majsoul-sanma-marudori" => (
+                "mahjong-soul-sanma-marudori",
+                RulesetConfig::mahjong_soul_sanma_marudori(),
+            ),
+            "tenhou-sanma-hanchan" | "tenhou-sanma" | "tenhou-hanchan" | "tenhou" => (
+                "tenhou-sanma-hanchan",
+                RulesetConfig::tenhou_sanma_hanchan(),
+            ),
+            "tenhou-sanma-tonpu" | "tenhou-tonpu" => {
+                ("tenhou-sanma-tonpu", RulesetConfig::tenhou_sanma_tonpu())
+            }
+            "sanma-openskill"
+            | "riichi-dev-sanma"
+            | "riichi-dev-openskill"
+            | "riichi-dev"
+            | "mahjong-soul-tournament"
+            | "majsoul-tournament" => ("sanma-openskill", RulesetConfig::sanma_openskill()),
+            _ => resolve_auto_sanma_ruleset(platform, game_meta, kyoku_mode),
+        };
+    }
+
+    match lowered.as_str() {
+        "mahjong-soul"
+        | "majsoul"
+        | "mahjong-soul-hanchan"
+        | "mahjong-soul-sanma"
+        | "majsoul-sanma"
+        | "mahjong-soul-sanma-hanchan"
+        | "mahjong-soul-sanma-marudori"
+        | "majsoul-sanma-marudori" => ("mahjong-soul", RulesetConfig::mahjong_soul_hanchan()),
+        "mahjong-soul-tonpu"
+        | "majsoul-tonpu"
+        | "mahjong-soul-sanma-tonpu"
+        | "majsoul-sanma-tonpu" => {
             let mut r = RulesetConfig::mahjong_soul_hanchan();
             r.base_rounds = 4;
             ("mahjong-soul-tonpu", r)
@@ -57,13 +116,89 @@ pub fn resolve_ruleset(
             "mahjong-soul-tournament",
             RulesetConfig::mahjong_soul_tournament(),
         ),
-        "tenhou-hanchan" | "tenhou" => ("tenhou-hanchan", RulesetConfig::tenhou_hanchan()),
-        "tenhou-tonpu" => ("tenhou-tonpu", RulesetConfig::tenhou_tonpu()),
-        "riichi-dev-openskill" | "riichi-dev" => {
+        "tenhou-hanchan" | "tenhou" | "tenhou-sanma-hanchan" | "tenhou-sanma" => {
+            ("tenhou-hanchan", RulesetConfig::tenhou_hanchan())
+        }
+        "tenhou-tonpu" | "tenhou-sanma-tonpu" => ("tenhou-tonpu", RulesetConfig::tenhou_tonpu()),
+        "riichi-dev-openskill" | "riichi-dev" | "sanma-openskill" | "riichi-dev-sanma" => {
             ("riichi-dev-openskill", RulesetConfig::riichi_dev_openskill())
         }
         "m-league" | "mleague" => ("m-league", RulesetConfig::m_league()),
         _ => resolve_auto_ruleset(platform, game_meta, kyoku_mode),
+    }
+}
+
+fn resolve_auto_sanma_ruleset(
+    platform: Platform,
+    game_meta: Option<&GameMeta>,
+    kyoku_mode: Option<KyokuMode>,
+) -> (&'static str, RulesetConfig) {
+    if let Some(meta) = game_meta {
+        if let Some(info) = &meta.match_info {
+            match info {
+                MatchInfo::Majsoul {
+                    contest_uid,
+                    room_id,
+                    ..
+                } => {
+                    if contest_uid.is_some_and(|c| c > 0) || room_id.is_some_and(|r| r > 0) {
+                        let mut r = RulesetConfig::mahjong_soul_sanma_hanchan();
+                        r.rank_weights = RankWeights::SANMA_OPENSKILL;
+                        return ("mahjong-soul-sanma-tournament", r);
+                    }
+                    if meta.match_mode == Some(1) {
+                        let mut r = RulesetConfig::mahjong_soul_sanma_hanchan();
+                        r.base_rounds = 3;
+                        return ("mahjong-soul-sanma-tonpu", r);
+                    }
+                    return (
+                        "mahjong-soul-sanma",
+                        RulesetConfig::mahjong_soul_sanma_hanchan(),
+                    );
+                }
+                MatchInfo::Tenhou { go_type, .. } => {
+                    if let Some(gt) = go_type {
+                        if (gt & 0x08) == 0 {
+                            return ("tenhou-sanma-tonpu", RulesetConfig::tenhou_sanma_tonpu());
+                        }
+                    }
+                    return (
+                        "tenhou-sanma-hanchan",
+                        RulesetConfig::tenhou_sanma_hanchan(),
+                    );
+                }
+                MatchInfo::RiichiCity { .. } => {
+                    return (
+                        "mahjong-soul-sanma",
+                        RulesetConfig::mahjong_soul_sanma_hanchan(),
+                    );
+                }
+            }
+        }
+        if meta.match_mode == Some(1) && platform == Platform::Majsoul {
+            let mut r = RulesetConfig::mahjong_soul_sanma_hanchan();
+            r.base_rounds = 3;
+            return ("mahjong-soul-sanma-tonpu", r);
+        }
+    }
+
+    match (platform, kyoku_mode) {
+        (Platform::Tenhou, Some(KyokuMode::EastOnly)) => {
+            ("tenhou-sanma-tonpu", RulesetConfig::tenhou_sanma_tonpu())
+        }
+        (Platform::Tenhou, _) => (
+            "tenhou-sanma-hanchan",
+            RulesetConfig::tenhou_sanma_hanchan(),
+        ),
+        (_, Some(KyokuMode::EastOnly)) => {
+            let mut r = RulesetConfig::mahjong_soul_sanma_hanchan();
+            r.base_rounds = 3;
+            ("mahjong-soul-sanma-tonpu", r)
+        }
+        _ => (
+            "mahjong-soul-sanma",
+            RulesetConfig::mahjong_soul_sanma_hanchan(),
+        ),
     }
 }
 
@@ -163,7 +298,7 @@ pub fn build_search_config(cfg: &crate::config::JanriConfig) -> Option<SearchCon
     })
 }
 
-/// Convert an Akagi [`AkagiEvent`] into a 4-player [`JanriEvent`].
+/// Convert an Akagi [`AkagiEvent`] into a 4-player or 3-player Sanma [`JanriEvent`].
 ///
 /// When `censor_for_seat` is `Some(hero_seat)`, all non-hero hands in
 /// `StartKyoku` and non-hero draws in `Tsumo` are replaced with `"?"` so live
@@ -181,7 +316,7 @@ pub fn akagi_to_janri_event(
             num_players,
             ..
         } => {
-            if *num_players != 4 {
+            if *num_players != 4 && *num_players != 3 {
                 return None;
             }
             Some(JanriEvent::StartGame {
@@ -203,15 +338,21 @@ pub fn akagi_to_janri_event(
             num_players,
             ..
         } => {
-            if *num_players != 4 || tehais.len() < 4 {
+            let p_cnt = *num_players as usize;
+            if (p_cnt != 4 && p_cnt != 3) || tehais.len() < p_cnt {
                 return None;
             }
             let scores_arr = if scores.len() >= 4 {
                 Some([scores[0], scores[1], scores[2], scores[3]])
+            } else if p_cnt == 3 && scores.len() == 3 {
+                Some([scores[0], scores[1], scores[2], 0])
             } else {
                 None
             };
             let tehais_arr: [[String; 13]; 4] = std::array::from_fn(|s| {
+                if s >= p_cnt {
+                    return std::array::from_fn(|_| String::new());
+                }
                 let hide = censor_for_seat.is_some_and(|hero| hero as usize != s);
                 if hide {
                     std::array::from_fn(|_| "?".to_string())
@@ -316,10 +457,15 @@ pub fn akagi_to_janri_event(
             deltas,
             ura_markers,
         } => {
-            let d4 = deltas
-                .as_ref()
-                .filter(|v| v.len() >= 4)
-                .map(|v| [v[0], v[1], v[2], v[3]]);
+            let d4 = deltas.as_ref().and_then(|v| {
+                if v.len() >= 4 {
+                    Some([v[0], v[1], v[2], v[3]])
+                } else if v.len() == 3 {
+                    Some([v[0], v[1], v[2], 0])
+                } else {
+                    None
+                }
+            });
             Some(JanriEvent::Hora {
                 actor: *actor,
                 target: *target,
@@ -330,17 +476,25 @@ pub fn akagi_to_janri_event(
             })
         }
         AkagiEvent::Ryukyoku { deltas } => {
-            let d4 = deltas
-                .as_ref()
-                .filter(|v| v.len() >= 4)
-                .map(|v| [v[0], v[1], v[2], v[3]]);
+            let d4 = deltas.as_ref().and_then(|v| {
+                if v.len() >= 4 {
+                    Some([v[0], v[1], v[2], v[3]])
+                } else if v.len() == 3 {
+                    Some([v[0], v[1], v[2], 0])
+                } else {
+                    None
+                }
+            });
             Some(JanriEvent::Ryukyoku {
                 reason: None,
                 deltas: d4,
                 scores: None,
             })
         }
-        AkagiEvent::Kita { .. } => None,
+        AkagiEvent::Kita { actor, pai } => Some(JanriEvent::Kita {
+            actor: *actor,
+            pai: pai.clone().unwrap_or_else(|| "N".to_string()),
+        }),
         AkagiEvent::EndKyoku => Some(JanriEvent::EndKyoku),
         AkagiEvent::EndGame { .. } => Some(JanriEvent::EndGame),
         AkagiEvent::None => Some(JanriEvent::None),
@@ -410,6 +564,10 @@ pub fn janri_to_akagi_response(
             consumed,
         },
         JanriEvent::Ankan { actor, consumed } => AkagiEvent::Ankan { actor, consumed },
+        JanriEvent::Kita { actor, pai } => AkagiEvent::Kita {
+            actor,
+            pai: Some(if pai.is_empty() { "N".to_string() } else { pai }),
+        },
         JanriEvent::Hora { actor, target, .. } => AkagiEvent::Hora {
             actor,
             target,
@@ -418,5 +576,154 @@ pub fn janri_to_akagi_response(
         },
         JanriEvent::Ryukyoku { .. } => AkagiEvent::Ryukyoku { deltas: None },
         _ => AkagiEvent::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use janri_nn::{InferenceEngine, InferenceGatingConfig, JanriWeights, ModelConfig, ModelGeneration};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    #[test]
+    fn ruleset_resolution_respects_player_count_and_cross_mode_guardrails() {
+        let (name_3p, r_3p) =
+            resolve_ruleset_for_players("auto", 3, Platform::Majsoul, None, None);
+        assert_eq!(name_3p, "mahjong-soul-sanma");
+        assert_eq!(r_3p.num_players, 3);
+        assert!(r_3p.is_sanma());
+
+        // Leaving a 4P preset selected in config while starting a 3P Sanma match
+        // must automatically map to the 3P Sanma ruleset rather than feeding a 4P
+        // RulesetConfig into a 3P KyokuState.
+        let (mapped_3p, mr_3p) =
+            resolve_ruleset_for_players("tenhou-hanchan", 3, Platform::Tenhou, None, None);
+        assert_eq!(mapped_3p, "tenhou-sanma-hanchan");
+        assert_eq!(mr_3p.num_players, 3);
+
+        // Conversely, leaving a 3P preset selected when entering a 4P match maps back to 4P.
+        let (mapped_4p, mr_4p) = resolve_ruleset_for_players(
+            "mahjong-soul-sanma-marudori",
+            4,
+            Platform::Majsoul,
+            None,
+            None,
+        );
+        assert_eq!(mapped_4p, "mahjong-soul");
+        assert_eq!(mr_4p.num_players, 4);
+    }
+
+    #[test]
+    fn sanma_events_and_kita_convert_and_review_cleanly_on_v2() {
+        let mut cfg = ModelConfig::tiny_smoke(ModelGeneration::V2);
+        cfg.num_players = 3;
+        let weights = JanriWeights::init(cfg.clone(), 42);
+        let engine = InferenceEngine::new_pure_cpu(weights);
+        let loaded = LoadedJanriEngine {
+            engine: Arc::new(engine),
+            generation: ModelGeneration::V2,
+            num_players: 3,
+            d_model: cfg.d_model,
+            num_layers: cfg.num_layers,
+            weights_path: PathBuf::from("tiny_v2_sanma.safetensors"),
+            weights_name: "tiny_v2_sanma.safetensors".to_string(),
+            actual_backend: "pure-cpu".to_string(),
+            fallback_reason: None,
+            file_size_bytes: 1024,
+            mtime_ms: None,
+        };
+
+        let events = vec![
+            AkagiEvent::StartGame {
+                names: vec!["Hero".into(), "Shimo".into(), "Kami".into()],
+                kyoku_first: Some(3),
+                aka_flag: Some(true),
+                id: Some(0),
+                num_players: 3,
+                game_meta: None,
+            },
+            AkagiEvent::StartKyoku {
+                bakaze: "E".into(),
+                dora_marker: "1p".into(),
+                kyoku: 1,
+                honba: 0,
+                kyotaku: 0,
+                oya: 0,
+                scores: vec![35000, 35000, 35000],
+                tehais: vec![
+                    vec![
+                        "1m".into(), "9m".into(), "1p".into(), "2p".into(), "3p".into(),
+                        "4p".into(), "5pr".into(), "6p".into(), "2s".into(), "3s".into(),
+                        "4s".into(), "E".into(), "N".into(),
+                    ],
+                    vec![
+                        "1m".into(), "1p".into(), "1p".into(), "9p".into(), "9p".into(),
+                        "1s".into(), "1s".into(), "9s".into(), "9s".into(), "S".into(),
+                        "S".into(), "W".into(), "W".into(),
+                    ],
+                    vec![
+                        "9m".into(), "2p".into(), "3p".into(), "4p".into(), "7p".into(),
+                        "8p".into(), "5sr".into(), "6s".into(), "7s".into(), "P".into(),
+                        "P".into(), "F".into(), "C".into(),
+                    ],
+                ],
+                num_players: 3,
+                catch_up: 0,
+            },
+            AkagiEvent::Tsumo {
+                actor: 0,
+                pai: "E".into(),
+            },
+            AkagiEvent::Kita {
+                actor: 0,
+                pai: Some("N".into()),
+            },
+            AkagiEvent::Tsumo {
+                actor: 0,
+                pai: "7s".into(),
+            },
+            AkagiEvent::Dahai {
+                actor: 0,
+                pai: "9m".into(),
+                tsumogiri: false,
+            },
+            AkagiEvent::EndKyoku,
+            AkagiEvent::confirmed_game(
+                Some(vec![35000, 35000, 35000]),
+                Some(vec![1, 2, 3]),
+            ),
+        ];
+
+        // Verify bidirectional Kita conversion.
+        let kita_j = akagi_to_janri_event(&events[3], Some(0)).expect("3p Kita converts");
+        assert!(matches!(kita_j, JanriEvent::Kita { actor: 0, .. }));
+        let kita_back = janri_to_akagi_response(kita_j, None);
+        assert_eq!(
+            kita_back,
+            AkagiEvent::Kita {
+                actor: 0,
+                pai: Some("N".into()),
+            }
+        );
+
+        let report = review_mjai_events(
+            &events,
+            &loaded,
+            RulesetConfig::mahjong_soul_sanma_hanchan(),
+            "mahjong-soul-sanma",
+            Some(0),
+            InferenceGatingConfig::default(),
+            None,
+        )
+        .expect("3p Sanma v2 review succeeds");
+        assert_eq!(report.num_players, 3);
+        assert_eq!(report.total_kyokus, 1);
+        assert!(
+            report.decisions.len() >= 2,
+            "expected Kita + post-rinshan discard decisions, got {}",
+            report.decisions.len()
+        );
+        assert_eq!(report.decisions[0].player_action_label, "Kita N");
     }
 }

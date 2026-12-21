@@ -8,10 +8,9 @@ use crate::schema::MjaiEvent as AkagiEvent;
 use anyhow::{bail, Result};
 use janri_core::mjai::{decode_mjai_chi, parse_known_tile};
 use janri_core::{
-    action_to_mjai_response, classify_v2_mjai_frame_emission, v2_action_to_mjai_response, Action,
-    DecisionPhase, KyokuState, LegalActionMask, MjaiEvent as JanriEvent, RulesetConfig,
-    SeatGameHistory, V2Action, V2DecodedAction, V2LegalMask, V2MjaiFrameDisposition, V2TileFamily,
-    NUM_V2_ACTIONS,
+    action_to_mjai_response, v2_action_to_mjai_response, Action, DecisionPhase, KyokuState,
+    LegalActionMask, MjaiEvent as JanriEvent, RulesetConfig, SeatGameHistory, V2Action,
+    V2DecodedAction, V2LegalMask, V2TileFamily, NUM_V2_ACTIONS,
 };
 use janri_nn::{
     InferenceEngine, InferenceGatingConfig, ModelGeneration, V2RingHistory, V2_DEFAULT_EVAL_ALPHA,
@@ -125,10 +124,16 @@ pub struct JanriReviewSummary {
     pub rating_score: f64,
 }
 
+const fn default_num_players_4() -> u8 {
+    4
+}
+
 /// Complete local review report returned to the frontend & HTML exporter.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JanriReviewReport {
     pub generation: String,
+    #[serde(default = "default_num_players_4")]
+    pub num_players: u8,
     pub weights_name: String,
     pub backend: String,
     pub ruleset_name: String,
@@ -141,8 +146,8 @@ pub struct JanriReviewReport {
     pub decisions: Vec<JanriDecisionReview>,
 }
 
-/// Evaluate a recorded 4-player Akagi mjai event stream using the loaded Janri
-/// (`v1` or `v2`) engine.
+/// Evaluate a recorded 4-player or 3-player Sanma Akagi mjai event stream using
+/// the loaded Janri (`v1` or `v2`) engine.
 pub fn review_mjai_events(
     akagi_events: &[AkagiEvent],
     loaded: &LoadedJanriEngine,
@@ -152,17 +157,25 @@ pub fn review_mjai_events(
     gating: InferenceGatingConfig,
     search_cfg: Option<&SearchConfig>,
 ) -> Result<JanriReviewReport> {
+    let max_seats = rules.active_players() as u8;
     if let Some(seat) = reviewed_seat {
-        if seat >= 4 {
-            bail!("invalid seat {seat}; Janri review supports seats 0..=3");
+        if seat >= max_seats {
+            bail!(
+                "invalid seat {seat}; this {}p game supports seats 0..={}",
+                max_seats,
+                max_seats - 1
+            );
         }
     }
 
     let mut janri_events = Vec::with_capacity(akagi_events.len());
     for ev in akagi_events {
         if let AkagiEvent::StartGame { num_players, .. } = ev {
-            if *num_players != 4 {
-                bail!("Janri review only supports 4-player games (got {num_players}p)");
+            if *num_players != 4 && *num_players != 3 {
+                bail!("Janri review supports 4-player and 3-player Sanma games (got {num_players}p)");
+            }
+            if *num_players == 3 && loaded.generation == ModelGeneration::V1 {
+                bail!("3-player Sanma review requires a Janri v2 3P checkpoint (current model is Janri v1 4P)");
             }
         }
         if let Some(jev) = akagi_to_janri_event(ev, None) {
@@ -170,7 +183,7 @@ pub fn review_mjai_events(
         }
     }
     if janri_events.is_empty() {
-        bail!("no 4-player mjai events found in game log");
+        bail!("no valid mjai events found in game log");
     }
 
     match loaded.generation {
@@ -284,9 +297,8 @@ fn describe_v2_action(ks: &KyokuState, seat: u8, act: V2Action) -> (String, Vec<
     match act.decode() {
         Some(V2DecodedAction::Pass) => ("Pass".to_string(), vec![]),
         Some(V2DecodedAction::Kyuushu) => ("Ryukyoku".to_string(), vec![]),
-        Some(V2DecodedAction::Dummy) | Some(V2DecodedAction::Noop) | None => {
-            ("None".to_string(), vec![])
-        }
+        Some(V2DecodedAction::Kita) => ("Kita N".to_string(), vec!["N".to_string()]),
+        Some(V2DecodedAction::Noop) | None => ("None".to_string(), vec![]),
         Some(V2DecodedAction::Tile { tile, family }) => match family {
             V2TileFamily::Tedashi => {
                 let s = tile.to_mjai_str(false).to_string();
@@ -497,6 +509,7 @@ fn match_v2_self_action(ks: &KyokuState, tail: &[JanriEvent], actor: u8) -> Opti
                 .or_else(|| ks.players[actor as usize].last_drawn.map(|(x, _)| x))?;
             Some(V2Action::from_tile_family(t, V2TileFamily::Tsumo))
         }
+        JanriEvent::Kita { actor: a, .. } if *a == actor => Some(V2Action::KITA),
         JanriEvent::Ryukyoku { .. } => Some(V2Action::KYUUSHU),
         _ => None,
     }
@@ -516,6 +529,7 @@ fn match_v2_claim_action(
     let mut i = 0;
     while i < tail.len() {
         match &tail[i] {
+            JanriEvent::Kita { .. } => break,
             JanriEvent::ReachAccepted { .. } | JanriEvent::Dora { .. } => i += 1,
             JanriEvent::Hora { actor, target, .. } if *target == discarder && *actor != *target => {
                 if *actor == seat {
@@ -585,7 +599,11 @@ fn match_v2_claim_action(
             _ => break,
         }
     }
-    V2Action::PASS
+    if mask.contains(V2Action::PASS) {
+        V2Action::PASS
+    } else {
+        mask.first_action().unwrap_or(V2Action::NOOP)
+    }
 }
 
 fn finalize_summary(
@@ -961,6 +979,7 @@ fn review_v1(
     let summary = finalize_summary(&decisions, &mut kyoku_summaries);
     Ok(JanriReviewReport {
         generation: "v1".to_string(),
+        num_players: rules.num_players,
         weights_name: loaded.weights_name.clone(),
         backend: loaded.actual_backend.clone(),
         ruleset_name: ruleset_name.to_string(),
@@ -983,19 +1002,23 @@ fn review_v2(
     search_cfg: Option<&SearchConfig>,
 ) -> Result<JanriReviewReport> {
     let engine: &InferenceEngine = &loaded.engine;
-    let active_seats: [bool; 4] = std::array::from_fn(|s| match reviewed_seat {
-        Some(rs) => rs as usize == s,
-        None => true,
+    let p_cnt = rules.active_players();
+    let p_u8 = p_cnt as u8;
+    let active_opps = p_cnt.saturating_sub(1).min(3);
+    let active_seats: [bool; 4] = std::array::from_fn(|s| {
+        s < p_cnt
+            && match reviewed_seat {
+                Some(rs) => rs as usize == s,
+                None => true,
+            }
     });
     let mut rings: [V2RingHistory; 4] = std::array::from_fn(|_| engine.v2_new_ring());
 
-    let mut player_names = vec![
-        "Player0".to_string(),
-        "Player1".to_string(),
-        "Player2".to_string(),
-        "Player3".to_string(),
-    ];
+    let mut player_names: Vec<String> = (0..p_cnt).map(|s| format!("Player{s}")).collect();
     let mut tracked_scores = [rules.start_score; 4];
+    if rules.is_sanma() {
+        tracked_scores[3] = 0;
+    }
     let mut table_history = [SeatGameHistory::default(); 4];
     let mut current_kyoku: Option<KyokuState> = None;
     let mut kyoku_summaries: Vec<JanriKyokuReviewSummary> = Vec::new();
@@ -1032,7 +1055,7 @@ fn review_v2(
         }
 
         let player_act = player_action_opt.unwrap();
-        let all_known = ks.players.iter().all(|p| p.unknown_tiles == 0);
+        let all_known = ks.players[..p_cnt].iter().all(|p| p.unknown_tiles == 0);
         let ora_opt = (all_known && engine.config().has_oracle_critic)
             .then(|| HandsOnlyOracleObs::encode(OracleHandsView::from_kyoku(ks, seat)));
 
@@ -1174,7 +1197,7 @@ fn review_v2(
                         if family.is_discard_or_riichi() =>
                     {
                         let mut p_safe = 1.0f32;
-                        for row in &out.opp_danger_probs {
+                        for row in out.opp_danger_probs.iter().take(active_opps) {
                             p_safe *= 1.0 - row[tile.index()].clamp(0.0, 1.0);
                         }
                         (1.0 - p_safe).clamp(0.0, 1.0)
@@ -1233,6 +1256,9 @@ fn review_v2(
                     player_names = names.clone();
                 }
                 tracked_scores = [rules.start_score; 4];
+                if rules.is_sanma() {
+                    tracked_scores[3] = 0;
+                }
                 table_history = [SeatGameHistory::default(); 4];
                 current_kyoku = None;
                 for r in &mut rings {
@@ -1283,7 +1309,91 @@ fn review_v2(
                     current_kyoku = Some(ks);
                 }
             }
-            _ => {
+            JanriEvent::Tsumo { actor, pai } => {
+                let Some(ks) = current_kyoku.as_mut() else {
+                    continue;
+                };
+                if ks.apply_live_mjai_event(ev).is_err() {
+                    continue;
+                }
+                tracked_scores = ks.scores;
+                if pai != "?" && (*actor as usize) < p_cnt && active_seats[*actor as usize] {
+                    let kyoku_index = kyoku_summaries.len().saturating_sub(1);
+                    let k_label = kyoku_summaries
+                        .get(kyoku_index)
+                        .map(|k| k.kyoku_label.clone())
+                        .unwrap_or_default();
+                    let m = ks.legal_v2_actions(*actor);
+                    let legal = if m.is_empty() { V2LegalMask::NOOP_ONLY } else { m };
+                    let pa = match_v2_self_action(ks, tail, *actor);
+                    eval_frame(
+                        ks,
+                        *actor,
+                        legal,
+                        false,
+                        pa,
+                        kyoku_index,
+                        &k_label,
+                        &mut rings[*actor as usize],
+                        &mut kyoku_summaries,
+                        &mut decisions,
+                    );
+                }
+            }
+            JanriEvent::Dahai {
+                actor,
+                pai,
+                tsumogiri,
+            } => {
+                let Some(ks) = current_kyoku.as_mut() else {
+                    continue;
+                };
+                let Ok((tile, is_aka)) = parse_known_tile(pai) else {
+                    continue;
+                };
+                if (*actor as usize) >= p_cnt {
+                    continue;
+                }
+                let is_reach_discard = matches!(ks.phase, DecisionPhase::ReachDiscard { .. })
+                    || (ks.players[*actor as usize].reach_declared
+                        && !ks.players[*actor as usize].is_riichi);
+                ks.resolve_pending_claims_as_all_pass();
+                ks.kuikae_forbidden = 0;
+                ks.execute_discard_without_auto_resolve(
+                    *actor,
+                    tile,
+                    is_aka,
+                    is_reach_discard,
+                    Some(*tsumogiri),
+                );
+                tracked_scores = ks.scores;
+                let kyoku_index = kyoku_summaries.len().saturating_sub(1);
+                let k_label = kyoku_summaries
+                    .get(kyoku_index)
+                    .map(|k| k.kyoku_label.clone())
+                    .unwrap_or_default();
+                for s in 0..p_u8 {
+                    if s == *actor || !active_seats[s as usize] {
+                        continue;
+                    }
+                    let m = ks.legal_v2_actions(s);
+                    let legal = if m.is_empty() { V2LegalMask::NOOP_ONLY } else { m };
+                    let pa = match_v2_claim_action(ks, tail, *actor, s, tile);
+                    eval_frame(
+                        ks,
+                        s,
+                        legal,
+                        false,
+                        Some(pa),
+                        kyoku_index,
+                        &k_label,
+                        &mut rings[s as usize],
+                        &mut kyoku_summaries,
+                        &mut decisions,
+                    );
+                }
+            }
+            JanriEvent::Chi { actor, .. } | JanriEvent::Pon { actor, .. } => {
                 let Some(ks) = current_kyoku.as_mut() else {
                     continue;
                 };
@@ -1296,115 +1406,200 @@ fn review_v2(
                     .get(kyoku_index)
                     .map(|k| k.kyoku_label.clone())
                     .unwrap_or_default();
-
-                if matches!(ev, JanriEvent::EndKyoku | JanriEvent::EndGame) {
-                    ks.record_completed_into_history(&mut table_history);
-                    for r in &mut rings {
-                        r.reset();
-                    }
-                    continue;
-                }
-
-                // Emit V2 frames for every active seat according to the V2 Frame Emission Contract.
-                for seat in 0..4u8 {
-                    if !active_seats[seat as usize] {
+                for s in 0..p_u8 {
+                    if !active_seats[s as usize] {
                         continue;
                     }
-                    if classify_v2_mjai_frame_emission(seat, ev)
-                        != V2MjaiFrameDisposition::EmitFrame
-                    {
-                        continue;
-                    }
-                    let awaiting_dmk =
-                        matches!(ev, JanriEvent::Daiminkan { actor, .. } if *actor != seat);
-                    if awaiting_dmk {
+                    if s == *actor {
+                        let m = ks.legal_v2_actions(s);
+                        let legal = if m.is_empty() { V2LegalMask::NOOP_ONLY } else { m };
+                        let pa = match_v2_self_action(ks, tail, s);
                         eval_frame(
                             ks,
-                            seat,
+                            s,
+                            legal,
+                            false,
+                            pa,
+                            kyoku_index,
+                            &k_label,
+                            &mut rings[s as usize],
+                            &mut kyoku_summaries,
+                            &mut decisions,
+                        );
+                    } else {
+                        eval_frame(
+                            ks,
+                            s,
+                            V2LegalMask::NOOP_ONLY,
+                            false,
+                            None,
+                            kyoku_index,
+                            &k_label,
+                            &mut rings[s as usize],
+                            &mut kyoku_summaries,
+                            &mut decisions,
+                        );
+                    }
+                }
+            }
+            JanriEvent::Daiminkan { actor, .. } => {
+                let Some(ks) = current_kyoku.as_mut() else {
+                    continue;
+                };
+                if ks.apply_live_mjai_event(ev).is_err() {
+                    continue;
+                }
+                tracked_scores = ks.scores;
+                let kyoku_index = kyoku_summaries.len().saturating_sub(1);
+                let k_label = kyoku_summaries
+                    .get(kyoku_index)
+                    .map(|k| k.kyoku_label.clone())
+                    .unwrap_or_default();
+                for s in 0..p_u8 {
+                    if s != *actor && active_seats[s as usize] {
+                        eval_frame(
+                            ks,
+                            s,
                             V2LegalMask::NOOP_ONLY,
                             true,
                             None,
                             kyoku_index,
                             &k_label,
-                            &mut rings[seat as usize],
+                            &mut rings[s as usize],
                             &mut kyoku_summaries,
                             &mut decisions,
                         );
+                    }
+                }
+            }
+            JanriEvent::Ankan { actor, consumed } => {
+                let Some(ks) = current_kyoku.as_mut() else {
+                    continue;
+                };
+                let (Ok((kt, a0)), Ok((_, a1)), Ok((_, a2)), Ok((_, a3))) = (
+                    parse_known_tile(&consumed[0]),
+                    parse_known_tile(&consumed[1]),
+                    parse_known_tile(&consumed[2]),
+                    parse_known_tile(&consumed[3]),
+                ) else {
+                    continue;
+                };
+                ks.resolve_pending_claims_as_all_pass();
+                ks.execute_self_kan_without_auto_resolve_ext(
+                    *actor,
+                    kt,
+                    Some((true, a0 || a1 || a2 || a3)),
+                );
+                tracked_scores = ks.scores;
+                let kyoku_index = kyoku_summaries.len().saturating_sub(1);
+                let k_label = kyoku_summaries
+                    .get(kyoku_index)
+                    .map(|k| k.kyoku_label.clone())
+                    .unwrap_or_default();
+                for s in 0..p_u8 {
+                    if s == *actor || !active_seats[s as usize] {
                         continue;
                     }
-
-                    let saved_phase = ks.phase;
-                    let restored_claim = match ev {
-                        JanriEvent::Dahai { actor, pai, .. }
-                            if *actor != seat
-                                && !matches!(saved_phase, DecisionPhase::Claim { .. }) =>
-                        {
-                            parse_known_tile(pai).ok().map(|(tile, is_aka)| {
-                                DecisionPhase::Claim {
-                                    discarder: *actor,
-                                    tile,
-                                    is_aka,
-                                    is_kakan: false,
-                                    is_ankan: false,
-                                }
-                            })
-                        }
-                        JanriEvent::Kakan { actor, pai, .. }
-                            if *actor != seat
-                                && !matches!(saved_phase, DecisionPhase::Claim { .. }) =>
-                        {
-                            parse_known_tile(pai).ok().map(|(tile, is_aka)| {
-                                DecisionPhase::Claim {
-                                    discarder: *actor,
-                                    tile,
-                                    is_aka,
-                                    is_kakan: true,
-                                    is_ankan: false,
-                                }
-                            })
-                        }
-                        _ => None,
-                    };
-                    if let Some(cp) = restored_claim {
-                        ks.phase = cp;
-                    }
-
-                    let (legal, player_act_opt) = match ev {
-                        JanriEvent::Tsumo { actor, .. }
-                        | JanriEvent::Chi { actor, .. }
-                        | JanriEvent::Pon { actor, .. }
-                            if *actor == seat =>
-                        {
-                            let m = ks.legal_v2_actions(seat);
-                            let pa = match_v2_self_action(ks, tail, seat);
-                            (if m.is_empty() { V2LegalMask::NOOP_ONLY } else { m }, pa)
-                        }
-                        JanriEvent::Dahai { actor, pai, .. }
-                        | JanriEvent::Kakan { actor, pai, .. }
-                            if *actor != seat && restored_claim.is_none() =>
-                        {
-                            let m = ks.legal_v2_actions(seat);
-                            let pa = parse_known_tile(pai)
-                                .ok()
-                                .map(|(ct, _)| match_v2_claim_action(ks, tail, *actor, seat, ct));
-                            (if m.is_empty() { V2LegalMask::NOOP_ONLY } else { m }, pa)
-                        }
-                        _ => (V2LegalMask::NOOP_ONLY, None),
-                    };
-
+                    let m = ks.legal_v2_actions(s);
+                    let legal = if m.is_empty() { V2LegalMask::NOOP_ONLY } else { m };
+                    let pa = match_v2_claim_action(ks, tail, *actor, s, kt);
                     eval_frame(
                         ks,
-                        seat,
+                        s,
                         legal,
                         false,
-                        player_act_opt,
+                        Some(pa),
                         kyoku_index,
                         &k_label,
-                        &mut rings[seat as usize],
+                        &mut rings[s as usize],
                         &mut kyoku_summaries,
                         &mut decisions,
                     );
-                    ks.phase = saved_phase;
+                }
+            }
+            JanriEvent::Kakan { actor, pai, .. } => {
+                let Some(ks) = current_kyoku.as_mut() else {
+                    continue;
+                };
+                let Ok((kt, k_aka)) = parse_known_tile(pai) else {
+                    continue;
+                };
+                ks.resolve_pending_claims_as_all_pass();
+                ks.execute_self_kan_without_auto_resolve_ext(*actor, kt, Some((false, k_aka)));
+                tracked_scores = ks.scores;
+                let kyoku_index = kyoku_summaries.len().saturating_sub(1);
+                let k_label = kyoku_summaries
+                    .get(kyoku_index)
+                    .map(|k| k.kyoku_label.clone())
+                    .unwrap_or_default();
+                for s in 0..p_u8 {
+                    if s == *actor || !active_seats[s as usize] {
+                        continue;
+                    }
+                    let m = ks.legal_v2_actions(s);
+                    let legal = if m.is_empty() { V2LegalMask::NOOP_ONLY } else { m };
+                    let pa = match_v2_claim_action(ks, tail, *actor, s, kt);
+                    eval_frame(
+                        ks,
+                        s,
+                        legal,
+                        false,
+                        Some(pa),
+                        kyoku_index,
+                        &k_label,
+                        &mut rings[s as usize],
+                        &mut kyoku_summaries,
+                        &mut decisions,
+                    );
+                }
+            }
+            JanriEvent::Kita { actor, .. } => {
+                let Some(ks) = current_kyoku.as_mut() else {
+                    continue;
+                };
+                ks.resolve_pending_claims_as_all_pass();
+                ks.execute_kita_without_auto_resolve(*actor);
+                tracked_scores = ks.scores;
+                let north = Tile34(30);
+                let kyoku_index = kyoku_summaries.len().saturating_sub(1);
+                let k_label = kyoku_summaries
+                    .get(kyoku_index)
+                    .map(|k| k.kyoku_label.clone())
+                    .unwrap_or_default();
+                for s in 0..p_u8 {
+                    if s == *actor || !active_seats[s as usize] {
+                        continue;
+                    }
+                    let m = ks.legal_v2_actions(s);
+                    let legal = if m.is_empty() { V2LegalMask::NOOP_ONLY } else { m };
+                    let pa = match_v2_claim_action(ks, tail, *actor, s, north);
+                    eval_frame(
+                        ks,
+                        s,
+                        legal,
+                        false,
+                        Some(pa),
+                        kyoku_index,
+                        &k_label,
+                        &mut rings[s as usize],
+                        &mut kyoku_summaries,
+                        &mut decisions,
+                    );
+                }
+            }
+            _ => {
+                let Some(ks) = current_kyoku.as_mut() else {
+                    continue;
+                };
+                if ks.apply_live_mjai_event(ev).is_err() {
+                    continue;
+                }
+                tracked_scores = ks.scores;
+                if matches!(ev, JanriEvent::EndKyoku | JanriEvent::EndGame) {
+                    ks.record_completed_into_history(&mut table_history);
+                    for r in &mut rings {
+                        r.reset();
+                    }
                 }
             }
         }
@@ -1413,6 +1608,7 @@ fn review_v2(
     let summary = finalize_summary(&decisions, &mut kyoku_summaries);
     Ok(JanriReviewReport {
         generation: "v2".to_string(),
+        num_players: rules.num_players,
         weights_name: loaded.weights_name.clone(),
         backend: loaded.actual_backend.clone(),
         ruleset_name: ruleset_name.to_string(),

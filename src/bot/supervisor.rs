@@ -54,6 +54,7 @@ pub async fn run_bot_manager(
             // warn about them being "missing".
             if !name.is_empty()
                 && !crate::bot::native::is_native(name)
+                && !crate::bot::janri::is_janri(name)
                 && registry.find(name).is_none()
             {
                 warn!(

@@ -340,9 +340,6 @@ pub async fn set_active_bot(
 ) -> CmdResult<()> {
     // Built-in native bots (Akagi native & Janri) are always available (no venv);
     // skip the registry + environment checks that only apply to Python bots.
-    if crate::bot::janri::is_janri(&name) && mode == "3p" {
-        return Err("Janri only supports 4-player (4p) games.".into());
-    }
     if !name.is_empty()
         && !crate::bot::native::is_native(&name)
         && !crate::bot::janri::is_janri(&name)
@@ -1919,9 +1916,9 @@ async fn run_janri_history_review_inner(
     .map_err(|e| format!("history review join error: {e}"))?
     .map_err(|e| format!("{e:#}"))?;
     let record = record.ok_or_else(|| format!("history game {history_id:?} not found"))?;
-    if record.num_players != 4 {
+    if record.num_players != 4 && record.num_players != 3 {
         return Err(format!(
-            "Janri review only supports 4-player games (this game is {}p).",
+            "Janri review supports 4-player and 3-player Sanma games (this game is {}p).",
             record.num_players
         ));
     }
@@ -1935,9 +1932,13 @@ async fn run_janri_history_review_inner(
         janri_cfg.search_worlds = worlds;
     }
 
-    let loaded = crate::bot::janri::get_or_load_engine(&janri_cfg, Some(&state.notify_bus))
-        .await
-        .map_err(|e| format!("load Janri engine: {e:#}"))?;
+    let loaded = crate::bot::janri::get_or_load_engine_for_players(
+        &janri_cfg,
+        record.num_players,
+        Some(&state.notify_bus),
+    )
+    .await
+    .map_err(|e| format!("load Janri engine: {e:#}"))?;
 
     let platform = match record.platform {
         crate::schema::Platform::Tenhou => crate::config::Platform::Tenhou,
@@ -1951,8 +1952,9 @@ async fn run_janri_history_review_inner(
         match_mode: None,
         match_info: Some(mi.clone()),
     });
-    let (ruleset_name, rules) = crate::bot::janri::resolve_ruleset(
+    let (ruleset_name, rules) = crate::bot::janri::resolve_ruleset_for_players(
         &janri_cfg.ruleset,
+        record.num_players,
         platform,
         synthetic_meta.as_ref(),
         Some(record.kyoku_mode),

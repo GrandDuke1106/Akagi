@@ -210,8 +210,8 @@ export const DEFAULT_LAYOUTS_3P: Record<Breakpoint, LayoutItem[]> = {
   xs: XS_LAYOUT_3P,
 }
 
-/** 3p hides player-3 (no fourth player) and janri (4p-only engine). */
-export const DEFAULT_HIDDEN_3P: TileId[] = ['player-3', 'janri']
+/** 3p hides player-3 (no fourth player); Janri v2 FTT supports 3p Sanma too. */
+export const DEFAULT_HIDDEN_3P: TileId[] = ['player-3']
 
 export const TILE_TITLES: Record<TileId, string> = {
   'header':          'Game Header',

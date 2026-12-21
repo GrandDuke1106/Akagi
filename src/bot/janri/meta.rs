@@ -9,7 +9,7 @@ use janri_core::{
 use janri_nn::{InferenceOutput, V2InferenceOutput};
 use janri_obs::{PublicObs, NUM_TILE_TOKENS};
 use janri_search::{CandidateEval, V2CandidateEval};
-use janri_shanten::{compute_shanten, Tile34};
+use janri_shanten::{compute_shanten_for_players, Tile34};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -23,10 +23,16 @@ pub struct JanriSearchMeta {
     pub overrode_greedy: bool,
 }
 
+const fn default_num_players_4() -> u8 {
+    4
+}
+
 /// Full neural telemetry payload serialized into `BotResponse.meta["janri"]`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JanriHudMeta {
     pub generation: String,
+    #[serde(default = "default_num_players_4")]
+    pub num_players: u8,
     pub weights_name: String,
     pub backend: String,
     pub ruleset: String,
@@ -95,18 +101,28 @@ fn hand_tile34_mask(ks: &KyokuState, seat: u8) -> u64 {
     mask
 }
 
-fn opp_seats_of(hero_seat: u8) -> [u8; 3] {
-    [
-        (hero_seat + 1) & 3,
-        (hero_seat + 2) & 3,
-        (hero_seat + 3) & 3,
-    ]
+fn opp_seats_of(hero_seat: u8, num_players: u8) -> [u8; 3] {
+    if num_players == 3 {
+        let h = hero_seat % 3;
+        [(h + 1) % 3, (h + 2) % 3, 3]
+    } else {
+        [
+            (hero_seat + 1) & 3,
+            (hero_seat + 2) & 3,
+            (hero_seat + 3) & 3,
+        ]
+    }
 }
 
-fn combined_risk_for_tile(danger: &[[f32; NUM_TILE_TOKENS]; 3], tile: Tile34) -> f32 {
+fn combined_risk_for_tile(
+    danger: &[[f32; NUM_TILE_TOKENS]; 3],
+    tile: Tile34,
+    num_players: u8,
+) -> f32 {
     let idx = tile.index();
+    let active_opps = (num_players as usize).saturating_sub(1).min(3);
     let mut p_safe = 1.0f32;
-    for row in danger {
+    for row in danger.iter().take(active_opps) {
         p_safe *= 1.0 - row[idx].clamp(0.0, 1.0);
     }
     (1.0 - p_safe).clamp(0.0, 1.0)
@@ -264,7 +280,7 @@ pub fn build_v1_meta(
         }
         if !ks.phase.is_kan_select() {
             if let Some((tile, _)) = act.as_discard() {
-                let risk = combined_risk_for_tile(&opp_danger, tile);
+                let risk = combined_risk_for_tile(&opp_danger, tile, ks.rules.num_players);
                 if risk >= 0.005 {
                     parts.push(format!("Risk {:.1}%", risk * 100.0));
                 }
@@ -283,6 +299,7 @@ pub fn build_v1_meta(
     let hero = &ks.players[ctx.hero_seat as usize];
     let hud = JanriHudMeta {
         generation: "v1".to_string(),
+        num_players: ks.rules.num_players,
         weights_name: ctx.weights_name.to_string(),
         backend: ctx.backend.to_string(),
         ruleset: ctx.ruleset.to_string(),
@@ -290,13 +307,17 @@ pub fn build_v1_meta(
         hero_seat: ctx.hero_seat,
         kyoku_label: format_kyoku_label(ks),
         turn: ks.global_turn_counter,
-        shanten: compute_shanten(&hero.hand.counts, hero.melds.len()),
+        shanten: compute_shanten_for_players(
+            &hero.hand.counts,
+            hero.melds.len(),
+            ks.rules.num_players,
+        ),
         expected_utility: out.expected_utility,
         rank_probs: out.rank_probabilities(),
         v_dp: out.v_dp,
         policy_entropy: out.policy_entropy(legal),
         search: ctx.search_meta.clone(),
-        opp_seats: opp_seats_of(ctx.hero_seat),
+        opp_seats: opp_seats_of(ctx.hero_seat, ks.rules.num_players),
         opp_wait_probs: out.opp_wait_probs.map(|r| r.to_vec()),
         opp_owns_probs: out.opp_owns_probs.map(|r| r.to_vec()),
         opp_danger_probs: opp_danger.map(|r| r.to_vec()),
@@ -390,7 +411,8 @@ pub fn build_v2_meta(
                 _ => {}
             }
             if family.is_discard_or_riichi() {
-                let risk = combined_risk_for_tile(&out.opp_danger_probs, tile);
+                let risk =
+                    combined_risk_for_tile(&out.opp_danger_probs, tile, ks.rules.num_players);
                 if risk >= 0.005 {
                     parts.push(format!("Risk {:.1}%", risk * 100.0));
                 }
@@ -415,6 +437,7 @@ pub fn build_v2_meta(
     let hero = &ks.players[ctx.hero_seat as usize];
     let hud = JanriHudMeta {
         generation: "v2".to_string(),
+        num_players: ks.rules.num_players,
         weights_name: ctx.weights_name.to_string(),
         backend: ctx.backend.to_string(),
         ruleset: ctx.ruleset.to_string(),
@@ -422,13 +445,17 @@ pub fn build_v2_meta(
         hero_seat: ctx.hero_seat,
         kyoku_label: format_kyoku_label(ks),
         turn: ks.global_turn_counter,
-        shanten: compute_shanten(&hero.hand.counts, hero.melds.len()),
+        shanten: compute_shanten_for_players(
+            &hero.hand.counts,
+            hero.melds.len(),
+            ks.rules.num_players,
+        ),
         expected_utility: out.expected_utility,
         rank_probs: out.rank_probabilities(),
         v_dp: out.v_dp,
         policy_entropy: out.policy_entropy(legal),
         search: ctx.search_meta.clone(),
-        opp_seats: opp_seats_of(ctx.hero_seat),
+        opp_seats: opp_seats_of(ctx.hero_seat, ks.rules.num_players),
         opp_wait_probs: out.opp_wait_probs.map(|r| r.to_vec()),
         opp_owns_probs: out.opp_owns_probs.map(|r| r.to_vec()),
         opp_danger_probs: out.opp_danger_probs.map(|r| r.to_vec()),

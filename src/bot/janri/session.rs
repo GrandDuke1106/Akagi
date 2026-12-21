@@ -3,10 +3,11 @@
 //! `Janri v2` (684-action stateful `FTT` + `W = 128` `V2RingHistory` +
 //! cross-kyoku `SeatGameHistory` + atomic `Riichi` + blind posterior search).
 
-use crate::bot::janri::cache::{get_or_load_engine, LoadedJanriEngine};
+use crate::bot::janri::cache::{get_or_load_engine_for_players, LoadedJanriEngine};
 use crate::bot::janri::meta::{build_v1_meta, build_v2_meta, JanriSearchMeta, MetaContext};
 use crate::bot::janri::{
-    akagi_to_janri_event, build_search_config, janri_to_akagi_response, resolve_ruleset,
+    akagi_to_janri_event, build_search_config, janri_to_akagi_response,
+    resolve_ruleset_for_players,
 };
 use crate::bot::runner::BotRunner;
 use crate::bot::types::BotResponse;
@@ -31,25 +32,26 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::RwLock;
 
-/// Construct a live in-process [`JanriBot`] for a 4-player game seated at
-/// `actor_id`, pre-warming/validating the cached `.safetensors` engine.
+/// Construct a live in-process [`JanriBot`] for a 4-player or 3-player Sanma
+/// game seated at `actor_id`, pre-warming/validating the cached `.safetensors` engine.
 pub async fn build(
     actor_id: u8,
     num_players: u8,
     config: Arc<RwLock<AppConfig>>,
     notify_tx: NotifyBus,
 ) -> Result<Box<dyn BotRunner>> {
-    if num_players != 4 {
-        bail!("Janri only supports 4-player games (got {num_players}p)");
+    if num_players != 4 && num_players != 3 {
+        bail!("Janri supports 4-player and 3-player Sanma games (got {num_players}p)");
     }
     let (janri_cfg, platform) = {
         let cfg = config.read().await;
         (cfg.bot.janri.clone(), cfg.platform.kind)
     };
-    let loaded = get_or_load_engine(&janri_cfg, Some(&notify_tx)).await?;
-    let (ruleset_name, rules) = resolve_ruleset(&janri_cfg.ruleset, platform, None, None);
+    let loaded = get_or_load_engine_for_players(&janri_cfg, num_players, Some(&notify_tx)).await?;
+    let (ruleset_name, rules) =
+        resolve_ruleset_for_players(&janri_cfg.ruleset, num_players, platform, None, None);
 
-    let live = JanriLiveState::new(actor_id, ruleset_name, rules, loaded);
+    let live = JanriLiveState::new(actor_id, num_players, ruleset_name, rules, loaded);
     Ok(Box::new(JanriBot {
         seat: actor_id,
         num_players,
@@ -70,6 +72,7 @@ pub struct JanriBot {
 
 struct JanriLiveState {
     hero_seat: u8,
+    num_players: u8,
     ruleset_name: &'static str,
     rules: RulesetConfig,
     rank_weights: RankWeights,
@@ -86,16 +89,22 @@ struct JanriLiveState {
 impl JanriLiveState {
     fn new(
         hero_seat: u8,
+        num_players: u8,
         ruleset_name: &'static str,
         rules: RulesetConfig,
         engine: LoadedJanriEngine,
     ) -> Self {
+        let mut tracked_scores = [rules.start_score; 4];
+        if rules.is_sanma() {
+            tracked_scores[3] = 0;
+        }
         Self {
             hero_seat,
+            num_players,
             ruleset_name,
             rules,
             rank_weights: rules.rank_weights,
-            tracked_scores: [rules.start_score; 4],
+            tracked_scores,
             table_history: [SeatGameHistory::default(); 4],
             kyoku: None,
             game_meta: None,
@@ -117,12 +126,15 @@ impl JanriLiveState {
     fn reset_game(
         &mut self,
         hero_seat: Option<u8>,
+        num_players: u8,
         ruleset_name: &'static str,
         rules: RulesetConfig,
         game_meta: Option<GameMeta>,
     ) {
+        self.num_players = num_players;
+        let max_seats = rules.active_players() as u8;
         if let Some(seat) = hero_seat {
-            if seat < 4 {
+            if seat < max_seats {
                 self.hero_seat = seat;
             }
         }
@@ -130,6 +142,9 @@ impl JanriLiveState {
         self.rules = rules;
         self.rank_weights = rules.rank_weights;
         self.tracked_scores = [rules.start_score; 4];
+        if rules.is_sanma() {
+            self.tracked_scores[3] = 0;
+        }
         self.table_history = [SeatGameHistory::default(); 4];
         self.kyoku = None;
         self.game_meta = game_meta;
@@ -138,7 +153,10 @@ impl JanriLiveState {
 
     fn maybe_swap_engine(&mut self, fresh: LoadedJanriEngine) {
         let same_ptr = Arc::ptr_eq(&self.engine.engine, &fresh.engine);
-        if same_ptr {
+        if same_ptr || fresh.num_players != self.num_players {
+            return;
+        }
+        if self.num_players == 3 && fresh.generation == ModelGeneration::V1 {
             return;
         }
         let can_swap_now =
@@ -157,7 +175,13 @@ impl JanriLiveState {
     }
 
     fn update_ruleset(&mut self, spec: &str, platform: Platform) {
-        let (name, rules) = resolve_ruleset(spec, platform, self.game_meta.as_ref(), None);
+        let (name, rules) = resolve_ruleset_for_players(
+            spec,
+            self.num_players,
+            platform,
+            self.game_meta.as_ref(),
+            None,
+        );
         self.ruleset_name = name;
         self.rules = rules;
         self.rank_weights = rules.rank_weights;
@@ -167,14 +191,18 @@ impl JanriLiveState {
     }
 
     fn ingest_janri_event(&mut self, ev: &JanriEvent, passive_only: bool) -> Result<()> {
+        let max_seats = self.rules.active_players() as u8;
         match ev {
             JanriEvent::StartGame { id, .. } => {
                 if let Some(seat) = *id {
-                    if seat < 4 {
+                    if seat < max_seats {
                         self.hero_seat = seat;
                     }
                 }
                 self.tracked_scores = [self.rules.start_score; 4];
+                if self.rules.is_sanma() {
+                    self.tracked_scores[3] = 0;
+                }
                 self.table_history = [SeatGameHistory::default(); 4];
                 self.kyoku = None;
                 self.reset_v2_kyoku();
@@ -221,7 +249,8 @@ impl JanriLiveState {
             | JanriEvent::Pon { .. }
             | JanriEvent::Daiminkan { .. }
             | JanriEvent::Ankan { .. }
-            | JanriEvent::Kakan { .. } => {
+            | JanriEvent::Kakan { .. }
+            | JanriEvent::Kita { .. } => {
                 self.v2_pending_riichi_dahai = None;
                 if let Some(ks) = self.kyoku.as_mut() {
                     ks.apply_live_mjai_event(ev)?;
@@ -239,8 +268,16 @@ impl JanriLiveState {
                     self.tracked_scores = ks.scores;
                 } else if let Some(sc) = scores {
                     self.tracked_scores = *sc;
+                    if self.rules.is_sanma() {
+                        self.tracked_scores[3] = 0;
+                    }
                 } else if let Some(d) = deltas {
-                    for (dst, &dv) in self.tracked_scores.iter_mut().zip(d.iter()) {
+                    for (dst, &dv) in self
+                        .tracked_scores
+                        .iter_mut()
+                        .take(self.rules.active_players())
+                        .zip(d.iter())
+                    {
                         *dst += dv;
                     }
                 }
@@ -279,7 +316,7 @@ impl JanriLiveState {
     }
 
     fn capture_v2_emitted_frame_if_needed(&mut self, ev: &JanriEvent, passive_only: bool) {
-        if self.hero_seat >= 4 {
+        if self.hero_seat >= self.rules.active_players() as u8 {
             return;
         }
         if classify_v2_mjai_frame_emission(self.hero_seat, ev) != V2MjaiFrameDisposition::EmitFrame
@@ -321,6 +358,7 @@ impl JanriLiveState {
                         is_aka,
                         is_kakan: false,
                         is_ankan: false,
+                        is_kita: false,
                     })
             }
             JanriEvent::Ankan { actor, consumed }
@@ -335,6 +373,7 @@ impl JanriLiveState {
                         is_aka: false,
                         is_kakan: false,
                         is_ankan: true,
+                        is_kita: false,
                     })
             }
             JanriEvent::Kakan { actor, pai, .. }
@@ -349,7 +388,21 @@ impl JanriLiveState {
                         is_aka,
                         is_kakan: true,
                         is_ankan: false,
+                        is_kita: false,
                     })
+            }
+            JanriEvent::Kita { actor, .. }
+                if *actor != self.hero_seat
+                    && !matches!(saved_phase, DecisionPhase::Claim { .. }) =>
+            {
+                Some(DecisionPhase::Claim {
+                    discarder: *actor,
+                    tile: Tile34(30),
+                    is_aka: false,
+                    is_kakan: false,
+                    is_ankan: false,
+                    is_kita: true,
+                })
             }
             _ => None,
         };
@@ -402,7 +455,7 @@ impl JanriLiveState {
     }
 
     fn is_hero_actionable(&self, ks: &KyokuState) -> bool {
-        if self.hero_seat >= 4 {
+        if self.hero_seat >= ks.rules.active_players() as u8 {
             return false;
         }
         let hero_player = &ks.players[self.hero_seat as usize];
@@ -444,10 +497,17 @@ impl JanriLiveState {
         let last_idx = events.len() - 1;
         for (i, akagi_ev) in events.iter().enumerate() {
             let is_passive = i < last_idx;
-            if let AkagiEvent::StartGame { id, game_meta, .. } = akagi_ev {
+            if let AkagiEvent::StartGame {
+                id,
+                num_players,
+                game_meta,
+                ..
+            } = akagi_ev
+            {
+                let np = if *num_players == 3 { 3 } else { 4 };
                 let (rname, rules) =
-                    resolve_ruleset(ruleset_spec, platform, game_meta.as_ref(), None);
-                self.reset_game(*id, rname, rules, game_meta.clone());
+                    resolve_ruleset_for_players(ruleset_spec, np, platform, game_meta.as_ref(), None);
+                self.reset_game(*id, np, rname, rules, game_meta.clone());
                 continue;
             }
             if let Some(jev) = akagi_to_janri_event(akagi_ev, Some(self.hero_seat)) {
@@ -462,6 +522,7 @@ impl JanriLiveState {
             AkagiEvent::Daiminkan { actor, .. }
                 | AkagiEvent::Ankan { actor, .. }
                 | AkagiEvent::Kakan { actor, .. }
+                | AkagiEvent::Kita { actor, .. }
                 if *actor == self.hero_seat
         );
         let non_decision_tail = matches!(
@@ -784,11 +845,13 @@ fn select_v2_greedy_with_gating(
     if gating.deal_in_risk_penalty <= 0.0 && !gating.enable_all_last_minogashi_gate {
         return out.greedy_action(legal);
     }
-    let is_all_last = ks.round_wind >= ks.rules.base_rounds.saturating_sub(1) && ks.kyoku_idx == 3;
-    let is_fourth = (0..4usize)
-        .filter(|&s| s != hero_seat as usize && ks.scores[s] >= ks.scores[hero_seat as usize])
-        .count()
-        == 3;
+    let p_cnt = ks.rules.active_players();
+    let p_u8 = p_cnt as u8;
+    let round_num = ks.round_wind * p_u8 + ks.kyoku_idx;
+    let is_all_last = round_num >= ks.rules.base_rounds.saturating_sub(1);
+    let (cur_ranks, _) = ks.rules.settle_final_game(ks.scores, ks.kyotaku);
+    let is_last_place = (hero_seat as usize) < p_cnt && cur_ranks[hero_seat as usize] == p_u8 - 1;
+    let active_opps = p_cnt.saturating_sub(1).min(3);
 
     let mut best_act = legal.first_action().unwrap_or(V2Action::NOOP);
     let mut best_score = f32::NEG_INFINITY;
@@ -797,7 +860,7 @@ fn select_v2_greedy_with_gating(
         if let Some(V2DecodedAction::Tile { tile, family }) = act.decode() {
             if family.is_discard_or_riichi() && gating.deal_in_risk_penalty > 0.0 {
                 let mut p_safe = 1.0f32;
-                for opp_d in &out.opp_danger_probs {
+                for opp_d in out.opp_danger_probs.iter().take(active_opps) {
                     p_safe *= 1.0 - opp_d[tile.index()].clamp(0.0, 1.0);
                 }
                 let risk = (1.0 - p_safe).clamp(0.0, 1.0);
@@ -805,7 +868,7 @@ fn select_v2_greedy_with_gating(
             } else if family == V2TileFamily::Ron
                 && gating.enable_all_last_minogashi_gate
                 && is_all_last
-                && is_fourth
+                && is_last_place
                 && legal.contains(V2Action::PASS)
             {
                 let mut sim = ks.clone();
@@ -813,20 +876,12 @@ fn select_v2_greedy_with_gating(
                     if let Some(janri_core::KyokuOutcome::Hora { ref wins, .. }) = sim.outcome {
                         let mut post_scores = ks.scores;
                         for &(_, _, _, deltas) in wins {
-                            for s in 0..4 {
+                            for s in 0..p_cnt {
                                 post_scores[s] += deltas[s];
                             }
                         }
-                        let still_fourth = (0..4usize)
-                            .filter(|&s| {
-                                s != hero_seat as usize
-                                    && (post_scores[s] > post_scores[hero_seat as usize]
-                                        || (post_scores[s] == post_scores[hero_seat as usize]
-                                            && s < hero_seat as usize))
-                            })
-                            .count()
-                            == 3;
-                        if still_fourth {
+                        let (post_ranks, _) = ks.rules.settle_final_game(post_scores, 0);
+                        if post_ranks[hero_seat as usize] == p_u8 - 1 {
                             score -= 100.0;
                         }
                     }
@@ -844,7 +899,7 @@ fn select_v2_greedy_with_gating(
 #[async_trait]
 impl BotRunner for JanriBot {
     async fn react(&mut self, events: &[AkagiEvent]) -> Result<BotResponse> {
-        if self.num_players != 4 {
+        if self.num_players != 4 && self.num_players != 3 {
             return Ok(BotResponse {
                 action: AkagiEvent::None,
                 meta: None,
@@ -854,7 +909,10 @@ impl BotRunner for JanriBot {
             let cfg = self.config.read().await;
             (cfg.bot.janri.clone(), cfg.platform.kind)
         };
-        if let Ok(fresh) = get_or_load_engine(&janri_cfg, Some(&self.notify_tx)).await {
+        if let Ok(fresh) =
+            get_or_load_engine_for_players(&janri_cfg, self.num_players, Some(&self.notify_tx))
+                .await
+        {
             let mut guard = self.state.lock().expect("janri live state lock poisoned");
             guard.maybe_swap_engine(fresh);
             guard.update_ruleset(&janri_cfg.ruleset, platform);
@@ -890,9 +948,10 @@ impl BotRunner for JanriBot {
             let cfg = self.config.read().await;
             (cfg.bot.janri.clone(), cfg.platform.kind)
         };
-        let (rname, rules) = resolve_ruleset(&janri_cfg.ruleset, platform, None, None);
+        let (rname, rules) =
+            resolve_ruleset_for_players(&janri_cfg.ruleset, self.num_players, platform, None, None);
         let mut guard = self.state.lock().expect("janri live state lock poisoned");
-        guard.reset_game(Some(self.seat), rname, rules, None);
+        guard.reset_game(Some(self.seat), self.num_players, rname, rules, None);
         Ok(())
     }
 }

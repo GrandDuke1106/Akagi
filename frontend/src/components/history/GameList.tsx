@@ -250,7 +250,7 @@ export function GameList({
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="inline-flex gap-0.5">
-                        {r.num_players === 4 && (
+                        {(r.num_players === 4 || r.num_players === 3) && (
                           <Button
                             variant="ghost"
                             size="sm"

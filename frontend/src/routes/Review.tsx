@@ -127,26 +127,26 @@ export function Review() {
 }
 
 /** Local offline whole-game review powered by the built-in Janri engine
- *  (v1 & v2 FTT). Always available for 4-player history games without any
- *  MJOT API key or quota. */
+ *  (v1 4P & v2 FTT 4P/3P Sanma). Always available for 4-player and 3-player
+ *  history games without any MJOT API key or quota. */
 function LocalJanriReviewCard() {
   const { t } = useTranslation()
   const records = useHistoryStore((s) => s.records)
-  const fourPlayer = useMemo(
-    () => records.filter((r) => r.num_players === 4),
+  const eligible = useMemo(
+    () => records.filter((r) => r.num_players === 4 || r.num_players === 3),
     [records],
   )
   const [selectedId, setSelectedId] = useState<string>('')
   const [activeRecord, setActiveRecord] = useState<GameRecord | null>(null)
 
   const effectiveId =
-    selectedId && fourPlayer.some((r) => r.id === selectedId)
+    selectedId && eligible.some((r) => r.id === selectedId)
       ? selectedId
-      : (fourPlayer[0]?.id ?? '')
+      : (eligible[0]?.id ?? '')
 
   const selectedRecord = useMemo(
-    () => fourPlayer.find((r) => r.id === effectiveId) ?? null,
-    [fourPlayer, effectiveId],
+    () => eligible.find((r) => r.id === effectiveId) ?? null,
+    [eligible, effectiveId],
   )
 
   return (
@@ -161,7 +161,7 @@ function LocalJanriReviewCard() {
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-        {fourPlayer.length === 0 ? (
+        {eligible.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             {t('janri.review.no_4p_games')}
           </p>
@@ -172,9 +172,9 @@ function LocalJanriReviewCard() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {fourPlayer.slice(0, 50).map((r) => (
+                {eligible.slice(0, 50).map((r) => (
                   <SelectItem key={r.id} value={r.id}>
-                    {new Date(r.started_at).toLocaleString()} · {t(`platform.${r.platform}`)}
+                    {new Date(r.started_at).toLocaleString()} · {r.num_players}P · {t(`platform.${r.platform}`)}
                     {r.our_rank != null ? ` · #${r.our_rank}` : ''}
                   </SelectItem>
                 ))}

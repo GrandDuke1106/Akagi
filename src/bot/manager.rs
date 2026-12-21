@@ -458,15 +458,15 @@ impl BotManager {
             }
         }
 
-        // Built-in in-process Janri (`v1` & `v2`) engine — 4-player only, no Python/venv.
+        // Built-in in-process Janri (`v1` 4P & `v2` 4P/3P Sanma) engine — no Python/venv.
         if crate::bot::janri::is_janri(&bot_name) {
-            if self.game_num_players != 4 {
+            if self.game_num_players != 4 && self.game_num_players != 3 {
                 let msg = format!(
-                    "Janri supports 4-player games only; running analysis-only for {}p.",
+                    "Janri supports 4-player and 3-player Sanma games only; running analysis-only for {}p.",
                     self.game_num_players
                 );
                 warn!("{msg}");
-                self.emit_notify(Notification::info("Janri 4p only").body(msg));
+                self.emit_notify(Notification::info("Janri unsupported mode").body(msg));
                 self.runner = None;
                 self.pending.clear();
                 self.emit_status(BotStatus::Idle);

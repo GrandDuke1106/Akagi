@@ -169,7 +169,10 @@ export function JanriReviewDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {[0, 1, 2, 3].map((s) => (
+                    {Array.from(
+                      { length: record.num_players === 3 ? 3 : 4 },
+                      (_, s) => s,
+                    ).map((s) => (
                       <SelectItem key={s} value={String(s)}>
                         P{s} · {record.names[s] || t('history.detail.seat_fallback', { seat: s })}
                         {record.our_seat === s ? ` ${t('history.detail.you_marker')}` : ''}

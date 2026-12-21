@@ -17,7 +17,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/sonner'
-import { JANRI_4P, NATIVE_4P } from '@/lib/nativeBots'
+import { JANRI_4P, NATIVE_3P, NATIVE_4P } from '@/lib/nativeBots'
 import { invoke } from '@/lib/tauri'
 import { useConfigStore } from '@/stores/configStore'
 import {
@@ -32,9 +32,15 @@ const RULESET_OPTIONS = [
   'mahjong-soul',
   'mahjong-soul-tonpu',
   'mahjong-soul-tournament',
+  'mahjong-soul-sanma',
+  'mahjong-soul-sanma-tonpu',
+  'mahjong-soul-sanma-marudori',
   'tenhou-hanchan',
   'tenhou-tonpu',
+  'tenhou-sanma-hanchan',
+  'tenhou-sanma-tonpu',
   'riichi-dev-openskill',
+  'sanma-openskill',
   'm-league',
 ] as const
 
@@ -103,9 +109,10 @@ export function JanriSettingsCard({ onActiveChanged }: { onActiveChanged?: () =>
   if (!config) return null
 
   const isActive4p = config.bot.active_4p === JANRI_4P
+  const isActive3p = config.bot.active_3p === JANRI_4P
   const dirty = JSON.stringify(draft) !== JSON.stringify(storedJanri)
 
-  const browseWeights = async () => {
+  const browseWeights = async (field: 'weights_path' | 'weights_path_3p') => {
     try {
       const picked = await openFileDialog({
         multiple: false,
@@ -113,7 +120,7 @@ export function JanriSettingsCard({ onActiveChanged }: { onActiveChanged?: () =>
         filters: [{ name: 'Safetensors weights', extensions: ['safetensors'] }],
       })
       if (typeof picked === 'string') {
-        setDraft((cur) => ({ ...cur, weights_path: picked }))
+        setDraft((cur) => ({ ...cur, [field]: picked }))
       }
     } catch (e) {
       toast.error(String(e))
@@ -142,14 +149,18 @@ export function JanriSettingsCard({ onActiveChanged }: { onActiveChanged?: () =>
     }
   }
 
-  const toggleActive = async (checked: boolean) => {
+  const toggleActive = async (mode: '4p' | '3p', checked: boolean) => {
     setToggling(true)
     try {
-      const target = checked ? JANRI_4P : NATIVE_4P
-      await invoke('set_active_bot', { mode: '4p', name: target })
+      const fallback = mode === '3p' ? NATIVE_3P : NATIVE_4P
+      const target = checked ? JANRI_4P : fallback
+      await invoke('set_active_bot', { mode, name: target })
       setConfig({
         ...config,
-        bot: { ...config.bot, active_4p: target },
+        bot: {
+          ...config.bot,
+          [mode === '3p' ? 'active_3p' : 'active_4p']: target,
+        },
       })
       onActiveChanged?.()
     } catch (e) {
@@ -192,14 +203,22 @@ export function JanriSettingsCard({ onActiveChanged }: { onActiveChanged?: () =>
                       : 'bg-sky-500/20 text-sky-300'
                   }
                 >
-                  {status.generation === 'v2' ? 'v2 FTT' : 'v1'} · d{status.d_model}×L{status.num_layers}
+                  4P: {status.generation === 'v2' ? 'v2 FTT' : 'v1'} · d{status.d_model}×L{status.num_layers}
+                </Badge>
+              )}
+              {status?.configured_3p && status.loaded_3p && status.generation_3p && (
+                <Badge
+                  variant="secondary"
+                  className="bg-emerald-500/20 text-emerald-300"
+                >
+                  3P: {status.generation_3p === 'v2' ? 'v2 FTT' : status.generation_3p} · d{status.d_model_3p}×L{status.num_layers_3p}
                 </Badge>
               )}
             </CardTitle>
             <CardDescription>{t('janri.settings.description')}</CardDescription>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
             <div className="flex items-center gap-2">
               <Label htmlFor="janri-active-4p" className="text-xs text-muted-foreground">
                 {t('janri.settings.use_4p')}
@@ -208,7 +227,18 @@ export function JanriSettingsCard({ onActiveChanged }: { onActiveChanged?: () =>
                 id="janri-active-4p"
                 checked={isActive4p}
                 disabled={toggling}
-                onCheckedChange={(v) => void toggleActive(v)}
+                onCheckedChange={(v) => void toggleActive('4p', v)}
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <Label htmlFor="janri-active-3p" className="text-xs text-muted-foreground">
+                {t('janri.settings.use_3p')}
+              </Label>
+              <Switch
+                id="janri-active-3p"
+                checked={isActive3p}
+                disabled={toggling}
+                onCheckedChange={(v) => void toggleActive('3p', v)}
               />
             </div>
             <Button
@@ -264,23 +294,26 @@ export function JanriSettingsCard({ onActiveChanged }: { onActiveChanged?: () =>
             {status.error && (
               <div className="text-rose-400 break-all">{status.error}</div>
             )}
+            {status.error_3p && (
+              <div className="text-rose-400 break-all">{status.error_3p}</div>
+            )}
           </div>
         )}
 
-        {/* Weights file picker */}
+        {/* 4P & 3P Weights file pickers */}
         <div className="grid gap-1.5">
           <Label>{t('janri.settings.weights_path')}</Label>
           <div className="flex gap-2">
             <Input
               value={draft.weights_path}
               onChange={(e) => setDraft({ ...draft, weights_path: e.target.value })}
-              placeholder="/home/john/Janri/models/janri_v1_ppo.safetensors"
+              placeholder="/home/john/Janri/models/janri_v2_soup.safetensors"
               className="font-mono text-xs"
             />
             <Button
               type="button"
               variant="outline"
-              onClick={() => void browseWeights()}
+              onClick={() => void browseWeights('weights_path')}
               className="shrink-0 gap-1.5"
             >
               <FolderOpen className="h-4 w-4" />
@@ -289,6 +322,30 @@ export function JanriSettingsCard({ onActiveChanged }: { onActiveChanged?: () =>
           </div>
           <span className="text-xs text-muted-foreground">
             {t('janri.settings.weights_hint')}
+          </span>
+        </div>
+
+        <div className="grid gap-1.5">
+          <Label>{t('janri.settings.weights_path_3p')}</Label>
+          <div className="flex gap-2">
+            <Input
+              value={draft.weights_path_3p ?? ''}
+              onChange={(e) => setDraft({ ...draft, weights_path_3p: e.target.value })}
+              placeholder="/home/john/Janri/models/janri_v2_sanma.safetensors"
+              className="font-mono text-xs"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void browseWeights('weights_path_3p')}
+              className="shrink-0 gap-1.5"
+            >
+              <FolderOpen className="h-4 w-4" />
+              {t('janri.settings.browse')}
+            </Button>
+          </div>
+          <span className="text-xs text-muted-foreground">
+            {t('janri.settings.weights_3p_hint')}
           </span>
         </div>
 

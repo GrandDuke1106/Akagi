@@ -228,6 +228,7 @@ export type JanriBackend = 'pure_cpu' | 'torch_cpu' | 'cuda_fp32' | 'cuda_bf16'
  *  Mirrors `crate::config::JanriConfig`. */
 export type JanriConfig = {
   weights_path: string
+  weights_path_3p?: string
   backend: JanriBackend
   cuda_device: number
   ruleset: string
@@ -245,6 +246,7 @@ export type JanriConfig = {
 
 export const DEFAULT_JANRI_CONFIG: JanriConfig = {
   weights_path: '/home/john/Janri/models/janri_v1_ppo.safetensors',
+  weights_path_3p: '',
   backend: 'cuda_bf16',
   cuda_device: 0,
   ruleset: 'auto',
@@ -269,11 +271,21 @@ export type JanriEngineStatus = {
   mtime_ms: number | null
   loaded: boolean
   generation: string | null
+  model_num_players?: number | null
   d_model: number | null
   num_layers: number | null
   active_backend: string | null
   fallback_reason: string | null
   error: string | null
+  configured_3p?: boolean
+  resolved_path_3p?: string
+  loaded_3p?: boolean
+  generation_3p?: string | null
+  model_num_players_3p?: number | null
+  d_model_3p?: number | null
+  num_layers_3p?: number | null
+  file_size_bytes_3p?: number | null
+  error_3p?: string | null
 }
 
 /** Posterior rollout search diagnostics inside `meta.janri.search`. */
@@ -288,6 +300,7 @@ export type JanriSearchMeta = {
 /** Neural telemetry emitted in `BotResponse.meta.janri`. */
 export type JanriHudMeta = {
   generation: 'v1' | 'v2' | string
+  num_players?: number
   weights_name: string
   backend: string
   ruleset: string

@@ -51,6 +51,7 @@ import { mergeExternal } from '@/lib/merge'
 // install/configure/delete; names and the `isNativeBot` predicate come from
 // the shared `@/lib/nativeBots`.
 function nativeModes(name: string): string[] {
+  if (name === JANRI_4P) return ['4p', '3p']
   return name === NATIVE_3P ? ['3p'] : ['4p']
 }
 

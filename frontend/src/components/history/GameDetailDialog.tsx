@@ -222,7 +222,8 @@ function ReviewSection({
   const reshare = useReviewStore((s) => s.reshare)
   const [busy, setBusy] = useState(false)
 
-  const canJanri = record.num_players === 4 && !!onJanriReview
+  const canJanri =
+    (record.num_players === 4 || record.num_players === 3) && !!onJanriReview
   if (status.kind === 'hidden' && !canJanri) return null
 
   const openShare = async () => {

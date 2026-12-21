@@ -810,7 +810,7 @@
       "buy_chip_delivered": "購入完了 — メールを確認してください",
       "buy_chip_failed": "購入失敗 — 詳細を表示"
     },
-    "janri_4p": "Janri（内蔵 4麻 v1/v2）"
+    "janri_4p": "Janri（内蔵 四麻/三麻 v1/v2）"
   },
   "overview": {
     "title": "概要",
@@ -1084,8 +1084,8 @@
     "empty": "AI の判断を待っています…"
   },
   "janri": {
-    "table_builtin_sub": "プロセス内蔵推論エンジン（v1 & v2 FTT 対応）",
-    "hud_empty": "Janri の出力を待機中…「ボット」で Janri (4P) を有効にして四麻対局を開始してください。",
+    "table_builtin_sub": "プロセス内蔵推論エンジン（四麻/三麻・v1 & v2 FTT 対応）",
+    "hud_empty": "Janri の出力を待機中…「ボット」で Janri (4P / 3P) を有効にして対局を開始してください。",
     "agari": "和了",
     "tenpai": "聴牌",
     "shanten_n": "{{n}}向聴",
@@ -1127,6 +1127,7 @@
       "title": "Janri ローカル推論エンジン",
       "description": "ローカルの .safetensors 重みをプロセス内で直接読み込み、v1 / v2 FTT 自動判別および Pure-CPU / CUDA 切替に対応します。",
       "use_4p": "4P で有効化",
+      "use_3p": "3P で有効化",
       "probe_btn": "確認 / 再読込",
       "probe_failed": "Janri エンジンの確認に失敗しました",
       "saved": "Janri 設定を保存しました",
@@ -1135,9 +1136,11 @@
       "status_not_loaded": "未読込",
       "libtorch_yes": "LibTorch: 組込済",
       "libtorch_no": "LibTorch: 無効（Pure-CPUのみ）",
-      "weights_path": "重みファイル（.safetensors）",
+      "weights_path": "四麻（4P）重みファイル（.safetensors）",
+      "weights_path_3p": "三麻（3P）重みファイル（任意・v2 3P .safetensors）",
       "browse": "参照…",
       "weights_hint": "~/ 展開対応。学習でファイルが更新されると次局から mtime 変化を検知して自動リロードします。",
+      "weights_3p_hint": "三麻対局および三麻牌譜検討で自動的に使用されます（空欄の場合はメイン重みを使用）。",
       "backend": "計算バックエンド",
       "ruleset": "ルールセット（AdaRMSNorm Δw）",
       "ruleset_auto": "プラットフォーム・卓種から自動判定",
@@ -1156,10 +1159,10 @@
       "action_btn": "Janri ローカル牌譜検討",
       "card_title": "Janri ローカル牌譜検討",
       "offline_badge": "APIキー不要",
-      "no_4p_games": "記録された四麻対局がありません。四麻を1局完走するとローカル検討できます。",
+      "no_4p_games": "記録された四麻・三麻対局がありません。対局を1回完走するとローカル検討できます。",
       "dialog_title": "Janri ローカル牌譜検討",
       "seat_label": "検討対象",
-      "all_seats": "全4家",
+      "all_seats": "全席",
       "search_worlds": "事後探索ワールド数",
       "worlds_greedy": "0（高速方策）",
       "run_btn": "検討開始",

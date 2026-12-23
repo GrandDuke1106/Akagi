@@ -725,5 +725,41 @@ mod tests {
             report.decisions.len()
         );
         assert_eq!(report.decisions[0].player_action_label, "Kita N");
+        for d in &report.decisions {
+            assert_eq!(d.rank_probs[3], 0.0, "3P Sanma 4th-place prob must be 0.0");
+            let sum3 = d.rank_probs[0] + d.rank_probs[1] + d.rank_probs[2];
+            assert!(
+                (sum3 - 1.0).abs() < 1e-4,
+                "3P Sanma 1st..3rd rank probs must sum to 1.0, got {sum3}"
+            );
+            assert_eq!(d.turn, 1, "both Kita and post-rinshan discard are turn 1");
+        }
+
+        // Also exercise gated V2 posterior rollout search on 3P Sanma.
+        let mut scfg = SearchConfig::default();
+        scfg.force_trigger = true;
+        scfg.sampler.num_worlds = 2;
+        scfg.top_k_candidates = 2;
+        scfg.horizon_decisions = 2;
+        let searched = review_mjai_events(
+            &events,
+            &loaded,
+            RulesetConfig::mahjong_soul_sanma_hanchan(),
+            "mahjong-soul-sanma",
+            Some(0),
+            InferenceGatingConfig {
+                deal_in_risk_penalty: 0.25,
+                enable_all_last_minogashi_gate: true,
+            },
+            Some(&scfg),
+        )
+        .expect("3p Sanma v2 gated search review succeeds");
+        assert!(
+            searched
+                .decisions
+                .iter()
+                .any(|d| d.search_worlds_evaluated > 0),
+            "expected forced v2 search_v2_with_gating to evaluate worlds"
+        );
     }
 }

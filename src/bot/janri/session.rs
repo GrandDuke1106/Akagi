@@ -20,10 +20,11 @@ use janri_core::mjai::parse_known_tile;
 use janri_core::{
     action_to_mjai_response, classify_v2_mjai_frame_emission, v2_action_to_mjai_response, Action,
     DecisionPhase, KyokuState, MjaiEvent as JanriEvent, RankWeights, RulesetConfig,
-    SeatGameHistory, V2Action, V2DecodedAction, V2LegalMask, V2MjaiFrameDisposition, V2TileFamily,
+    SeatGameHistory, V2Action, V2DecodedAction, V2LegalMask, V2MjaiFrameDisposition,
 };
 use janri_nn::{
-    InferenceGatingConfig, ModelGeneration, V2RingHistory, V2_DEFAULT_EVAL_ALPHA,
+    select_v2_greedy_with_gating, InferenceGatingConfig, ModelGeneration, V2RingHistory,
+    V2_DEFAULT_EVAL_ALPHA,
 };
 use janri_obs::{PublicObs, V2EntityObs};
 use janri_search::{PosteriorSearchEngine, SearchConfig};
@@ -753,7 +754,7 @@ impl JanriLiveState {
 
         let started = Instant::now();
         let (chosen, base_out, search_cands, search_meta) = if let Some(scfg) = search_cfg {
-            let res = PosteriorSearchEngine::search_v2_with_ring(
+            let res = PosteriorSearchEngine::search_v2_with_gating(
                 &engine,
                 ring,
                 ks,
@@ -762,9 +763,11 @@ impl JanriLiveState {
                 false,
                 self.rank_weights,
                 V2_DEFAULT_EVAL_ALPHA,
+                gating,
                 scfg,
             );
-            let greedy = select_v2_greedy_with_gating(ks, self.hero_seat, legal, &res.base_output, gating);
+            let greedy =
+                select_v2_greedy_with_gating(ks, self.hero_seat, legal, &res.base_output, gating);
             let triggered = res.num_worlds_evaluated > 0;
             let sm = JanriSearchMeta {
                 triggered,
@@ -833,67 +836,6 @@ impl JanriLiveState {
             meta: Some(meta),
         })
     }
-}
-
-fn select_v2_greedy_with_gating(
-    ks: &KyokuState,
-    hero_seat: u8,
-    legal: V2LegalMask,
-    out: &janri_nn::V2InferenceOutput,
-    gating: InferenceGatingConfig,
-) -> V2Action {
-    if gating.deal_in_risk_penalty <= 0.0 && !gating.enable_all_last_minogashi_gate {
-        return out.greedy_action(legal);
-    }
-    let p_cnt = ks.rules.active_players();
-    let p_u8 = p_cnt as u8;
-    let round_num = ks.round_wind * p_u8 + ks.kyoku_idx;
-    let is_all_last = round_num >= ks.rules.base_rounds.saturating_sub(1);
-    let (cur_ranks, _) = ks.rules.settle_final_game(ks.scores, ks.kyotaku);
-    let is_last_place = (hero_seat as usize) < p_cnt && cur_ranks[hero_seat as usize] == p_u8 - 1;
-    let active_opps = p_cnt.saturating_sub(1).min(3);
-
-    let mut best_act = legal.first_action().unwrap_or(V2Action::NOOP);
-    let mut best_score = f32::NEG_INFINITY;
-    for act in legal.iter() {
-        let mut score = out.masked_log_probs[act.index()];
-        if let Some(V2DecodedAction::Tile { tile, family }) = act.decode() {
-            if family.is_discard_or_riichi() && gating.deal_in_risk_penalty > 0.0 {
-                let mut p_safe = 1.0f32;
-                for opp_d in out.opp_danger_probs.iter().take(active_opps) {
-                    p_safe *= 1.0 - opp_d[tile.index()].clamp(0.0, 1.0);
-                }
-                let risk = (1.0 - p_safe).clamp(0.0, 1.0);
-                score -= gating.deal_in_risk_penalty * risk;
-            } else if family == V2TileFamily::Ron
-                && gating.enable_all_last_minogashi_gate
-                && is_all_last
-                && is_last_place
-                && legal.contains(V2Action::PASS)
-            {
-                let mut sim = ks.clone();
-                if sim.apply_action(hero_seat, Action::HORA) {
-                    if let Some(janri_core::KyokuOutcome::Hora { ref wins, .. }) = sim.outcome {
-                        let mut post_scores = ks.scores;
-                        for &(_, _, _, deltas) in wins {
-                            for s in 0..p_cnt {
-                                post_scores[s] += deltas[s];
-                            }
-                        }
-                        let (post_ranks, _) = ks.rules.settle_final_game(post_scores, 0);
-                        if post_ranks[hero_seat as usize] == p_u8 - 1 {
-                            score -= 100.0;
-                        }
-                    }
-                }
-            }
-        }
-        if score > best_score {
-            best_score = score;
-            best_act = act;
-        }
-    }
-    best_act
 }
 
 #[async_trait]

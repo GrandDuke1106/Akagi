@@ -1,5 +1,5 @@
 //! Local whole-game Janri (`v1` & `v2`) replay reviewer over Akagi's recorded
-//! 4-player `.mjai.jsonl` history event streams, plus self-contained HTML export.
+//! 4-player and 3-player Sanma `.mjai.jsonl` history event streams, plus HTML export.
 
 use crate::bot::janri::cache::LoadedJanriEngine;
 use crate::bot::janri::meta::{describe_akagi_action, format_kyoku_label};
@@ -13,9 +13,10 @@ use janri_core::{
     V2DecodedAction, V2LegalMask, V2TileFamily, NUM_V2_ACTIONS,
 };
 use janri_nn::{
-    InferenceEngine, InferenceGatingConfig, ModelGeneration, V2RingHistory, V2_DEFAULT_EVAL_ALPHA,
+    select_v2_greedy_with_gating, InferenceEngine, InferenceGatingConfig, ModelGeneration,
+    V2RingHistory, V2_DEFAULT_EVAL_ALPHA,
 };
-use janri_obs::{HandsOnlyOracleObs, OracleHandsView, PublicObs, V2EntityObs, NUM_TILE_TOKENS};
+use janri_obs::{PublicObs, V2EntityObs, NUM_TILE_TOKENS};
 use janri_search::{PosteriorSearchEngine, SearchConfig};
 use janri_shanten::{MeldInfo, MeldKind, Tile34};
 use serde::{Deserialize, Serialize};
@@ -202,6 +203,7 @@ pub fn review_mjai_events(
             rules,
             ruleset_name,
             reviewed_seat,
+            gating,
             search_cfg,
         ),
     }
@@ -372,7 +374,8 @@ fn describe_v2_action(ks: &KyokuState, seat: u8, act: V2Action) -> (String, Vec<
 }
 
 fn match_v1_self_action(tail: &[JanriEvent], actor: u8, ks: &KyokuState) -> Option<Action> {
-    match tail.first()? {
+    let first = tail.iter().find(|ev| !matches!(ev, JanriEvent::None))?;
+    match first {
         JanriEvent::Reach { actor: a } if *a == actor => Some(Action::REACH),
         JanriEvent::Dahai { actor: a, pai, .. } if *a == actor => {
             let (t, is_aka) = parse_known_tile(pai).ok()?;
@@ -412,7 +415,9 @@ fn match_v1_claim_action(
     let mut i = 0;
     while i < tail.len() {
         match &tail[i] {
-            JanriEvent::ReachAccepted { .. } | JanriEvent::Dora { .. } => i += 1,
+            JanriEvent::ReachAccepted { .. } | JanriEvent::Dora { .. } | JanriEvent::None => {
+                i += 1;
+            }
             JanriEvent::Hora { actor, target, .. } if *target == discarder && *actor != *target => {
                 if *actor == seat && mask.contains(Action::HORA) {
                     return Action::HORA;
@@ -452,24 +457,41 @@ fn match_v1_claim_action(
     Action::PASS
 }
 
-fn match_v2_self_action(ks: &KyokuState, tail: &[JanriEvent], actor: u8) -> Option<V2Action> {
-    match tail.first()? {
+fn match_v2_self_action(
+    ks: &KyokuState,
+    tail: &[JanriEvent],
+    actor: u8,
+    legal: V2LegalMask,
+) -> Option<V2Action> {
+    let mut non_none = tail.iter().filter(|ev| !matches!(ev, JanriEvent::None));
+    match non_none.next()? {
         JanriEvent::Reach { actor: a } if *a == actor => {
             if let Some(JanriEvent::Dahai {
                 actor: a2,
                 pai,
                 tsumogiri,
-            }) = tail.get(1)
+            }) = non_none.next()
             {
                 if *a2 == actor {
                     let (t, is_aka) = parse_known_tile(pai).ok()?;
-                    let fam = match (*tsumogiri, is_aka) {
+                    let primary_fam = match (*tsumogiri, is_aka) {
                         (false, false) => V2TileFamily::RiichiTedashi,
                         (false, true) => V2TileFamily::RiichiTedashiRed,
                         (true, false) => V2TileFamily::RiichiTsumogiri,
                         (true, true) => V2TileFamily::RiichiTsumogiriRed,
                     };
-                    return Some(V2Action::from_tile_family(t, fam));
+                    let primary = V2Action::from_tile_family(t, primary_fam);
+                    if legal.contains(primary) {
+                        return Some(primary);
+                    }
+                    let alt_fam = match (!*tsumogiri, is_aka) {
+                        (false, false) => V2TileFamily::RiichiTedashi,
+                        (false, true) => V2TileFamily::RiichiTedashiRed,
+                        (true, false) => V2TileFamily::RiichiTsumogiri,
+                        (true, true) => V2TileFamily::RiichiTsumogiriRed,
+                    };
+                    let alt = V2Action::from_tile_family(t, alt_fam);
+                    return Some(if legal.contains(alt) { alt } else { primary });
                 }
             }
             None
@@ -480,13 +502,25 @@ fn match_v2_self_action(ks: &KyokuState, tail: &[JanriEvent], actor: u8) -> Opti
             tsumogiri,
         } if *a == actor => {
             let (t, is_aka) = parse_known_tile(pai).ok()?;
-            let fam = match (*tsumogiri, is_aka) {
+            let primary_fam = match (*tsumogiri, is_aka) {
                 (false, false) => V2TileFamily::Tedashi,
                 (false, true) => V2TileFamily::TedashiRed,
                 (true, false) => V2TileFamily::Tsumogiri,
                 (true, true) => V2TileFamily::TsumogiriRed,
             };
-            Some(V2Action::from_tile_family(t, fam))
+            let primary = V2Action::from_tile_family(t, primary_fam);
+            if legal.contains(primary) {
+                return Some(primary);
+            }
+            // Post-meld `Chi/Pon` discards logged with `tsumogiri: true` map legally to `Tedashi*` (`last_drawn == None`).
+            let alt_fam = match (!*tsumogiri, is_aka) {
+                (false, false) => V2TileFamily::Tedashi,
+                (false, true) => V2TileFamily::TedashiRed,
+                (true, false) => V2TileFamily::Tsumogiri,
+                (true, true) => V2TileFamily::TsumogiriRed,
+            };
+            let alt = V2Action::from_tile_family(t, alt_fam);
+            Some(if legal.contains(alt) { alt } else { primary })
         }
         JanriEvent::Ankan { actor: a, consumed } if *a == actor => {
             let (t, _) = parse_known_tile(&consumed[0]).ok()?;
@@ -530,7 +564,9 @@ fn match_v2_claim_action(
     while i < tail.len() {
         match &tail[i] {
             JanriEvent::Kita { .. } => break,
-            JanriEvent::ReachAccepted { .. } | JanriEvent::Dora { .. } => i += 1,
+            JanriEvent::ReachAccepted { .. } | JanriEvent::Dora { .. } | JanriEvent::None => {
+                i += 1;
+            }
             JanriEvent::Hora { actor, target, .. } if *target == discarder && *actor != *target => {
                 if *actor == seat {
                     let ron_act = V2Action::from_tile_family(ct, V2TileFamily::Ron);
@@ -835,14 +871,14 @@ fn review_v1(
             decision_index: decisions.len(),
             kyoku_index,
             kyoku_label: kyoku_label.to_string(),
-            turn: ks.global_turn_counter,
+            turn: (ks.players[seat as usize].discards.len() as u8).saturating_add(1),
             seat,
             phase_kind: phase_kind_name(ks.phase).to_string(),
             hand_tiles: hand_to_mjai_tiles(ks, seat),
             melds_str: format_melds(&ks.players[seat as usize].melds),
             dora_indicators: dora_strs(ks),
             scores: ks.scores,
-            rank_probs: out.rank_probabilities(),
+            rank_probs: out.rank_probabilities_for_players(rules.num_players),
             expected_utility: out.expected_utility,
             player_action_label,
             player_action_pais,
@@ -999,6 +1035,7 @@ fn review_v2(
     rules: RulesetConfig,
     ruleset_name: &str,
     reviewed_seat: Option<u8>,
+    gating: InferenceGatingConfig,
     search_cfg: Option<&SearchConfig>,
 ) -> Result<JanriReviewReport> {
     let engine: &InferenceEngine = &loaded.engine;
@@ -1055,16 +1092,15 @@ fn review_v2(
         }
 
         let player_act = player_action_opt.unwrap();
-        let all_known = ks.players[..p_cnt].iter().all(|p| p.unknown_tiles == 0);
-        let ora_opt = (all_known && engine.config().has_oracle_critic)
-            .then(|| HandsOnlyOracleObs::encode(OracleHandsView::from_kyoku(ks, seat)));
 
         let mut search_worlds_evaluated = 0usize;
         let mut search_override_top: Option<V2Action> = None;
         let mut search_cands = Vec::new();
 
+        // Keep V2 review strictly blind to opponents' hidden hands (`ora = None`) so EV loss
+        // and rankings never leak future/private information and match `top_ai_act` & search.
         let out = if let Some(scfg) = search_cfg {
-            let s_res = PosteriorSearchEngine::search_v2_with_ring(
+            let s_res = PosteriorSearchEngine::search_v2_with_gating(
                 engine,
                 ring,
                 ks,
@@ -1073,6 +1109,7 @@ fn review_v2(
                 false,
                 rules.rank_weights,
                 V2_DEFAULT_EVAL_ALPHA,
+                gating,
                 scfg,
             );
             if s_res.num_worlds_evaluated > 0 && !s_res.candidates.is_empty() {
@@ -1084,24 +1121,17 @@ fn review_v2(
         } else {
             let obs =
                 V2EntityObs::encode(ks, seat, rules.rank_weights, V2_DEFAULT_EVAL_ALPHA, false);
-            engine.v2_forward_with_ring(
-                ring,
-                &obs,
-                ora_opt.as_ref(),
-                legal,
-                rules.rank_weights,
-                true,
-            )
+            engine.v2_forward_with_ring(ring, &obs, None, legal, rules.rank_weights, true)
         };
 
         let mut legal_acts: Vec<V2Action> = legal.iter().collect();
         let w = rules.rank_weights.0;
         let mut advs = vec![0.0f32; NUM_V2_ACTIONS];
         if let Some(ref oq) = out.oracle_q {
-            let vb = oq.v_base;
+            let vb = oq.v_base[0];
             let v_u = w[0] * vb[0] + w[1] * vb[1] + w[2] * vb[2] + w[3] * vb[3];
             for &a in &legal_acts {
-                let qa = oq.q_actions[a.index()];
+                let qa = oq.q_actions[a.index()][0];
                 let q_u = w[0] * qa[0] + w[1] * qa[1] + w[2] * qa[2] + w[3] * qa[3];
                 advs[a.index()] = q_u - v_u;
             }
@@ -1154,15 +1184,20 @@ fn review_v2(
                         .then_with(|| a.0.cmp(&b.0)),
                 }
             });
-        } else {
+        }
+        let gated_top = select_v2_greedy_with_gating(ks, seat, legal, &out, gating);
+        if search_cands.is_empty() {
             legal_acts.sort_by(|&a, &b| {
-                out.probs[b.index()]
-                    .total_cmp(&out.probs[a.index()])
+                let a_top = a == gated_top;
+                let b_top = b == gated_top;
+                b_top
+                    .cmp(&a_top)
+                    .then_with(|| out.probs[b.index()].total_cmp(&out.probs[a.index()]))
                     .then_with(|| a.0.cmp(&b.0))
             });
         }
 
-        let top_ai_act = search_override_top.unwrap_or(legal_acts[0]);
+        let top_ai_act = search_override_top.unwrap_or(gated_top);
         let is_top1 = player_act == top_ai_act;
         let is_top2 = legal_acts.iter().take(2).any(|&a| a == player_act);
         let max_adv = legal_acts
@@ -1224,14 +1259,14 @@ fn review_v2(
             decision_index: decisions.len(),
             kyoku_index,
             kyoku_label: kyoku_label.to_string(),
-            turn: ks.global_turn_counter,
+            turn: (ks.players[seat as usize].discards.len() as u8).saturating_add(1),
             seat,
             phase_kind: phase_kind_name(ks.phase).to_string(),
             hand_tiles: hand_to_mjai_tiles(ks, seat),
             melds_str: format_melds(&ks.players[seat as usize].melds),
             dora_indicators: dora_strs(ks),
             scores: ks.scores,
-            rank_probs: out.rank_probabilities(),
+            rank_probs: out.rank_probabilities_for_players(rules.num_players),
             expected_utility: out.expected_utility,
             player_action_label,
             player_action_pais,
@@ -1325,7 +1360,7 @@ fn review_v2(
                         .unwrap_or_default();
                     let m = ks.legal_v2_actions(*actor);
                     let legal = if m.is_empty() { V2LegalMask::NOOP_ONLY } else { m };
-                    let pa = match_v2_self_action(ks, tail, *actor);
+                    let pa = match_v2_self_action(ks, tail, *actor, legal);
                     eval_frame(
                         ks,
                         *actor,
@@ -1413,7 +1448,7 @@ fn review_v2(
                     if s == *actor {
                         let m = ks.legal_v2_actions(s);
                         let legal = if m.is_empty() { V2LegalMask::NOOP_ONLY } else { m };
-                        let pa = match_v2_self_action(ks, tail, s);
+                        let pa = match_v2_self_action(ks, tail, s, legal);
                         eval_frame(
                             ks,
                             s,

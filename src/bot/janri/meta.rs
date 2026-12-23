@@ -119,6 +119,9 @@ fn combined_risk_for_tile(
     tile: Tile34,
     num_players: u8,
 ) -> f32 {
+    if num_players == 3 && (1..=7).contains(&tile.index()) {
+        return 0.0;
+    }
     let idx = tile.index();
     let active_opps = (num_players as usize).saturating_sub(1).min(3);
     let mut p_safe = 1.0f32;
@@ -126,6 +129,25 @@ fn combined_risk_for_tile(
         p_safe *= 1.0 - row[idx].clamp(0.0, 1.0);
     }
     (1.0 - p_safe).clamp(0.0, 1.0)
+}
+
+/// Zero out 3-player Sanma absent tiles (`2m..8m`, indices `1..=7`) and dummy
+/// `opp == 2` (`rel = 3`) in `AuxHidden` probability matrices (`3 × 34`),
+/// matching `janri-nn`'s `ftt_aux_valid_mask` training mask.
+fn sanitize_aux_probs_for_players(
+    probs: &[[f32; NUM_TILE_TOKENS]; 3],
+    num_players: u8,
+) -> [Vec<f32>; 3] {
+    let mut clean = *probs;
+    if num_players == 3 {
+        for row in clean.iter_mut().take(2) {
+            for t in 1..=7 {
+                row[t] = 0.0;
+            }
+        }
+        clean[2] = [0.0; NUM_TILE_TOKENS];
+    }
+    clean.map(|r| r.to_vec())
 }
 
 fn with_lead(lead: &str, rest: &[String]) -> Vec<String> {
@@ -318,9 +340,9 @@ pub fn build_v1_meta(
         policy_entropy: out.policy_entropy(legal),
         search: ctx.search_meta.clone(),
         opp_seats: opp_seats_of(ctx.hero_seat, ks.rules.num_players),
-        opp_wait_probs: out.opp_wait_probs.map(|r| r.to_vec()),
-        opp_owns_probs: out.opp_owns_probs.map(|r| r.to_vec()),
-        opp_danger_probs: opp_danger.map(|r| r.to_vec()),
+        opp_wait_probs: sanitize_aux_probs_for_players(&out.opp_wait_probs, ks.rules.num_players),
+        opp_owns_probs: sanitize_aux_probs_for_players(&out.opp_owns_probs, ks.rules.num_players),
+        opp_danger_probs: sanitize_aux_probs_for_players(&opp_danger, ks.rules.num_players),
         danger_is_direct: false,
         ending_probs: None,
         hand_tile34_mask: hand_tile34_mask(ks, ctx.hero_seat),
@@ -456,9 +478,12 @@ pub fn build_v2_meta(
         policy_entropy: out.policy_entropy(legal),
         search: ctx.search_meta.clone(),
         opp_seats: opp_seats_of(ctx.hero_seat, ks.rules.num_players),
-        opp_wait_probs: out.opp_wait_probs.map(|r| r.to_vec()),
-        opp_owns_probs: out.opp_owns_probs.map(|r| r.to_vec()),
-        opp_danger_probs: out.opp_danger_probs.map(|r| r.to_vec()),
+        opp_wait_probs: sanitize_aux_probs_for_players(&out.opp_wait_probs, ks.rules.num_players),
+        opp_owns_probs: sanitize_aux_probs_for_players(&out.opp_owns_probs, ks.rules.num_players),
+        opp_danger_probs: sanitize_aux_probs_for_players(
+            &out.opp_danger_probs,
+            ks.rules.num_players,
+        ),
         danger_is_direct: true,
         ending_probs: Some(out.ending_probs),
         hand_tile34_mask: hand_tile34_mask(ks, ctx.hero_seat),

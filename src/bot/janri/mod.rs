@@ -762,4 +762,124 @@ mod tests {
             "expected forced v2 search_v2_with_gating to evaluate worlds"
         );
     }
+
+    #[test]
+    fn v2_review_masks_right_censored_chi_when_preempted_by_pon() {
+        let cfg = ModelConfig::tiny_smoke(ModelGeneration::V2);
+        let weights = JanriWeights::init(cfg.clone(), 99);
+        let engine = InferenceEngine::new_pure_cpu(weights);
+        let loaded = LoadedJanriEngine {
+            engine: Arc::new(engine),
+            generation: ModelGeneration::V2,
+            num_players: 4,
+            d_model: cfg.d_model,
+            num_layers: cfg.num_layers,
+            weights_path: PathBuf::from("tiny_v2_4p.safetensors"),
+            weights_name: "tiny_v2_4p.safetensors".to_string(),
+            actual_backend: "pure-cpu".to_string(),
+            fallback_reason: None,
+            file_size_bytes: 1024,
+            mtime_ms: None,
+        };
+
+        // Seat 0 discards `3m`:
+        // - Seat 1 (`45m...`) can only `Chi 3m` (priority 1)
+        // - Seat 2 (`33m...`) calls `Pon 3m` (priority 2, preempting Seat 1!)
+        // - Seat 3 (`12m789p789s55566z`) can `Ron 3m` (priority 3, genuinely passed!)
+        let events = vec![
+            AkagiEvent::StartGame {
+                names: vec!["P0".into(), "P1".into(), "P2".into(), "P3".into()],
+                kyoku_first: Some(4),
+                aka_flag: Some(true),
+                id: Some(1),
+                num_players: 4,
+                game_meta: None,
+            },
+            AkagiEvent::StartKyoku {
+                bakaze: "E".into(),
+                dora_marker: "1m".into(),
+                kyoku: 1,
+                honba: 0,
+                kyotaku: 0,
+                oya: 0,
+                scores: vec![25000, 25000, 25000, 25000],
+                tehais: vec![
+                    vec![
+                        "3m".into(), "9m".into(), "1p".into(), "9p".into(), "1s".into(),
+                        "9s".into(), "E".into(), "S".into(), "W".into(), "N".into(),
+                        "P".into(), "F".into(), "C".into(),
+                    ],
+                    vec![
+                        "4m".into(), "5m".into(), "1p".into(), "2p".into(), "4p".into(),
+                        "4s".into(), "5s".into(), "8s".into(), "S".into(), "S".into(),
+                        "W".into(), "N".into(), "F".into(),
+                    ],
+                    vec![
+                        "3m".into(), "3m".into(), "2p".into(), "3p".into(), "5p".into(),
+                        "5s".into(), "6s".into(), "8s".into(), "W".into(), "W".into(),
+                        "N".into(), "F".into(), "C".into(),
+                    ],
+                    vec![
+                        "1m".into(), "2m".into(), "7p".into(), "8p".into(), "9p".into(),
+                        "7s".into(), "8s".into(), "9s".into(), "P".into(), "P".into(),
+                        "P".into(), "F".into(), "F".into(),
+                    ],
+                ],
+                num_players: 4,
+                catch_up: 0,
+            },
+            AkagiEvent::Tsumo {
+                actor: 0,
+                pai: "C".into(),
+            },
+            AkagiEvent::Dahai {
+                actor: 0,
+                pai: "3m".into(),
+                tsumogiri: false,
+            },
+            AkagiEvent::Pon {
+                actor: 2,
+                target: 0,
+                pai: "3m".into(),
+                consumed: ["3m".into(), "3m".into()],
+            },
+            AkagiEvent::Dahai {
+                actor: 2,
+                pai: "C".into(),
+                tsumogiri: false,
+            },
+            AkagiEvent::EndKyoku,
+        ];
+
+        // Seat 1's `Chi 3m` was right-censored by Seat 2's `Pon 3m` -> 0 reviewed decisions!
+        let r_seat1 = review_mjai_events(
+            &events,
+            &loaded,
+            RulesetConfig::mahjong_soul_hanchan(),
+            "mahjong-soul",
+            Some(1),
+            InferenceGatingConfig::default(),
+            None,
+        )
+        .expect("seat 1 review succeeds");
+        assert_eq!(
+            r_seat1.decisions.len(),
+            0,
+            "right-censored Chi preempted by Pon must NOT be scored as a Pass decision"
+        );
+
+        // Seat 3 had higher-priority `Ron 3m` and genuinely chose `Pass` -> 1 reviewed decision (`Pass`)!
+        let r_seat3 = review_mjai_events(
+            &events,
+            &loaded,
+            RulesetConfig::mahjong_soul_hanchan(),
+            "mahjong-soul",
+            Some(3),
+            InferenceGatingConfig::default(),
+            None,
+        )
+        .expect("seat 3 review succeeds");
+        assert_eq!(r_seat3.decisions.len(), 1);
+        assert_eq!(r_seat3.decisions[0].player_action_label, "Pass");
+    }
 }

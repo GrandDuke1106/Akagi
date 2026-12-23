@@ -8,7 +8,8 @@ use crate::schema::MjaiEvent as AkagiEvent;
 use anyhow::{bail, Result};
 use janri_core::mjai::{decode_mjai_chi, parse_known_tile};
 use janri_core::{
-    action_to_mjai_response, v2_action_to_mjai_response, Action, DecisionPhase, KyokuState,
+    action_to_mjai_response, compute_v2_claim_overridden_seats, v1_action_claim_priority,
+    v2_action_claim_priority, v2_action_to_mjai_response, Action, DecisionPhase, KyokuState,
     LegalActionMask, MjaiEvent as JanriEvent, RulesetConfig, SeatGameHistory, V2Action,
     V2DecodedAction, V2LegalMask, V2TileFamily, NUM_V2_ACTIONS,
 };
@@ -410,31 +411,65 @@ fn match_v1_claim_action(
     tail: &[JanriEvent],
     discarder: u8,
     seat: u8,
-) -> Action {
+) -> Option<Action> {
     let mask = ks.legal_actions(seat);
-    let mut i = 0;
-    while i < tail.len() {
-        match &tail[i] {
-            JanriEvent::ReachAccepted { .. } | JanriEvent::Dora { .. } | JanriEvent::None => {
-                i += 1;
-            }
-            JanriEvent::Hora { actor, target, .. } if *target == discarder && *actor != *target => {
-                if *actor == seat && mask.contains(Action::HORA) {
-                    return Action::HORA;
+    if mask.count() <= 1 {
+        return mask.iter().next();
+    }
+    let p_u8 = ks.rules.active_players() as u8;
+    let mut choices = [Action::PASS; 4];
+    let mut post_discard_abort = false;
+
+    let mut cur = 0usize;
+    while cur < tail.len()
+        && matches!(
+            tail[cur],
+            JanriEvent::ReachAccepted { .. } | JanriEvent::Dora { .. } | JanriEvent::None
+        )
+    {
+        cur += 1;
+    }
+
+    if let Some(first_ev) = tail.get(cur) {
+        match first_ev {
+            JanriEvent::Hora { target, .. } if *target == discarder => {
+                let mut scan = cur;
+                while scan < tail.len() {
+                    match &tail[scan] {
+                        JanriEvent::Hora { actor, target, .. }
+                            if *target == discarder && *actor != *target =>
+                        {
+                            choices[(*actor as usize) & 3] = Action::HORA;
+                            scan += 1;
+                        }
+                        JanriEvent::ReachAccepted { .. }
+                        | JanriEvent::Dora { .. }
+                        | JanriEvent::None => {
+                            scan += 1;
+                        }
+                        _ => break,
+                    }
                 }
-                i += 1;
+            }
+            JanriEvent::Ryukyoku { reason, .. } => {
+                let ron_capable: Vec<u8> = (0..p_u8)
+                    .filter(|&s| s != discarder && ks.legal_actions(s).contains(Action::HORA))
+                    .collect();
+                if reason.as_deref() == Some("sanchahou")
+                    || (ron_capable.len() == 3 && ks.live_remaining > 0)
+                {
+                    for s in ron_capable {
+                        choices[s as usize] = Action::HORA;
+                    }
+                } else {
+                    post_discard_abort = true;
+                }
             }
             JanriEvent::Pon { actor, .. } => {
-                if *actor == seat && mask.contains(Action::PON) {
-                    return Action::PON;
-                }
-                break;
+                choices[(*actor as usize) & 3] = Action::PON;
             }
             JanriEvent::Daiminkan { actor, .. } => {
-                if *actor == seat && mask.contains(Action::KAN) {
-                    return Action::KAN;
-                }
-                break;
+                choices[(*actor as usize) & 3] = Action::KAN;
             }
             JanriEvent::Chi {
                 actor,
@@ -442,19 +477,37 @@ fn match_v1_claim_action(
                 consumed,
                 ..
             } => {
-                if *actor == seat {
-                    if let Ok((_, _, chi_act, _)) = decode_mjai_chi(pai, consumed) {
-                        if mask.contains(chi_act) {
-                            return chi_act;
-                        }
-                    }
+                if let Ok((_, _, chi_act, _)) = decode_mjai_chi(pai, consumed) {
+                    choices[(*actor as usize) & 3] = chi_act;
                 }
-                break;
             }
-            _ => break,
+            _ => {}
         }
     }
-    Action::PASS
+
+    let mut seat_v2_masks: [Option<V2LegalMask>; 4] = [None; 4];
+    let mut chosen_prios = [0u8; 4];
+    for s in 0..p_u8 {
+        if s == discarder {
+            continue;
+        }
+        seat_v2_masks[s as usize] = Some(ks.legal_v2_actions(s));
+        chosen_prios[s as usize] = v1_action_claim_priority(choices[s as usize]);
+    }
+    let overridden =
+        compute_v2_claim_overridden_seats(ks, &seat_v2_masks, &chosen_prios, post_discard_abort);
+    if overridden[seat as usize] {
+        return None;
+    }
+
+    let my_picked = choices[seat as usize];
+    if mask.contains(my_picked) {
+        Some(my_picked)
+    } else if mask.contains(Action::PASS) {
+        Some(Action::PASS)
+    } else {
+        mask.iter().next()
+    }
 }
 
 fn match_v2_self_action(
@@ -549,96 +602,159 @@ fn match_v2_self_action(
     }
 }
 
+/// Match `seat`'s observed claim decision in an MJAI event log tail, returning `None` when
+/// `seat`'s true click was right-censored by another player's higher-priority claim
+/// (`Ron > Pon/OpenKan > Chi`), upstream `Atamahane` head-bump `Ron`, or post-discard abortive draw.
 fn match_v2_claim_action(
     ks: &KyokuState,
     tail: &[JanriEvent],
     discarder: u8,
     seat: u8,
     ct: Tile34,
-) -> V2Action {
+) -> Option<V2Action> {
     let mask = ks.legal_v2_actions(seat);
     if mask.is_forced() {
-        return mask.first_action().unwrap_or(V2Action::NOOP);
+        return Some(mask.first_action().unwrap_or(V2Action::NOOP));
     }
-    let mut i = 0;
-    while i < tail.len() {
-        match &tail[i] {
-            JanriEvent::Kita { .. } => break,
-            JanriEvent::ReachAccepted { .. } | JanriEvent::Dora { .. } | JanriEvent::None => {
-                i += 1;
-            }
-            JanriEvent::Hora { actor, target, .. } if *target == discarder && *actor != *target => {
-                if *actor == seat {
-                    let ron_act = V2Action::from_tile_family(ct, V2TileFamily::Ron);
-                    if mask.contains(ron_act) {
-                        return ron_act;
+    let p_u8 = ks.rules.active_players() as u8;
+    let mut choices = [V2Action::PASS; 4];
+    let mut post_discard_abort = false;
+
+    let mut cur = 0usize;
+    while cur < tail.len()
+        && matches!(
+            tail[cur],
+            JanriEvent::ReachAccepted { .. } | JanriEvent::Dora { .. } | JanriEvent::None
+        )
+    {
+        cur += 1;
+    }
+
+    if let Some(first_ev) = tail.get(cur) {
+        match first_ev {
+            JanriEvent::Hora { target, .. } if *target == discarder => {
+                let mut scan = cur;
+                while scan < tail.len() {
+                    match &tail[scan] {
+                        JanriEvent::Hora { actor, target, .. }
+                            if *target == discarder && *actor != *target =>
+                        {
+                            choices[(*actor as usize) & 3] =
+                                V2Action::from_tile_family(ct, V2TileFamily::Ron);
+                            scan += 1;
+                        }
+                        JanriEvent::ReachAccepted { .. }
+                        | JanriEvent::Dora { .. }
+                        | JanriEvent::None => {
+                            scan += 1;
+                        }
+                        _ => break,
                     }
                 }
-                i += 1;
+            }
+            JanriEvent::Ryukyoku { reason, .. } => {
+                let ron_act = V2Action::from_tile_family(ct, V2TileFamily::Ron);
+                let ron_capable: Vec<u8> = (0..p_u8)
+                    .filter(|&s| s != discarder && ks.legal_v2_actions(s).contains(ron_act))
+                    .collect();
+                if reason.as_deref() == Some("sanchahou")
+                    || (ron_capable.len() == 3 && ks.live_remaining > 0)
+                {
+                    for s in ron_capable {
+                        choices[s as usize] = ron_act;
+                    }
+                } else {
+                    post_discard_abort = true;
+                }
             }
             JanriEvent::Pon {
                 actor, consumed, ..
             } => {
-                if *actor == seat {
-                    let own_red = consumed
-                        .iter()
-                        .any(|s| parse_known_tile(s).is_ok_and(|(_, aka)| aka));
-                    let picked = V2Action::from_tile_family(
-                        ct,
-                        if own_red {
-                            V2TileFamily::PonRed
-                        } else {
-                            V2TileFamily::Pon
-                        },
-                    );
-                    if mask.contains(picked) {
-                        return picked;
-                    }
-                }
-                break;
+                let own_red = consumed
+                    .iter()
+                    .any(|s| parse_known_tile(s).is_ok_and(|(_, aka)| aka));
+                choices[(*actor as usize) & 3] = V2Action::from_tile_family(
+                    ct,
+                    if own_red {
+                        V2TileFamily::PonRed
+                    } else {
+                        V2TileFamily::Pon
+                    },
+                );
             }
             JanriEvent::Daiminkan { actor, .. } => {
-                if *actor == seat {
-                    let picked = V2Action::from_tile_family(ct, V2TileFamily::OpenKan);
-                    if mask.contains(picked) {
-                        return picked;
-                    }
-                }
-                break;
+                choices[(*actor as usize) & 3] =
+                    V2Action::from_tile_family(ct, V2TileFamily::OpenKan);
             }
             JanriEvent::Chi {
-                actor,
-                pai,
-                consumed,
-                ..
+                actor, consumed, ..
             } => {
-                if *actor == seat {
-                    if let Ok((_, _, chi_act, pairs)) = decode_mjai_chi(pai, consumed) {
-                        let own_red = pairs[0].1 || pairs[1].1;
-                        let fam = match (chi_act, own_red) {
-                            (Action::CHI_LOW, false) => V2TileFamily::ChiLow,
-                            (Action::CHI_LOW, true) => V2TileFamily::ChiLowRed,
-                            (Action::CHI_MID, false) => V2TileFamily::ChiMid,
-                            (Action::CHI_MID, true) => V2TileFamily::ChiMidRed,
-                            (Action::CHI_HIGH, false) => V2TileFamily::ChiHigh,
-                            (Action::CHI_HIGH, true) => V2TileFamily::ChiHighRed,
-                            _ => V2TileFamily::ChiMid,
-                        };
-                        let picked = V2Action::from_tile_family(ct, fam);
-                        if mask.contains(picked) {
-                            return picked;
-                        }
+                let (p1, a1) = parse_known_tile(&consumed[0]).unwrap_or((ct, false));
+                let (p2, a2) = parse_known_tile(&consumed[1]).unwrap_or((ct, false));
+                let own_red = a1 || a2;
+                let min_p = p1.0.min(p2.0);
+                let max_p = p1.0.max(p2.0);
+                let fam = if ct.0 < min_p {
+                    if own_red {
+                        V2TileFamily::ChiLowRed
+                    } else {
+                        V2TileFamily::ChiLow
                     }
-                }
-                break;
+                } else if ct.0 > max_p {
+                    if own_red {
+                        V2TileFamily::ChiHighRed
+                    } else {
+                        V2TileFamily::ChiHigh
+                    }
+                } else if own_red {
+                    V2TileFamily::ChiMidRed
+                } else {
+                    V2TileFamily::ChiMid
+                };
+                choices[(*actor as usize) & 3] = V2Action::from_tile_family(ct, fam);
             }
-            _ => break,
+            _ => {}
         }
     }
-    if mask.contains(V2Action::PASS) {
-        V2Action::PASS
+
+    let mut seat_masks: [Option<V2LegalMask>; 4] = [None; 4];
+    let mut chosen_all = [V2Action::NOOP; 4];
+    let mut chosen_prios = [0u8; 4];
+    for s in 0..p_u8 {
+        if s == discarder {
+            continue;
+        }
+        let m = if s == seat {
+            mask
+        } else {
+            ks.legal_v2_actions(s)
+        };
+        seat_masks[s as usize] = Some(m);
+        let picked = choices[s as usize];
+        let c_act = if m.is_forced() && picked == V2Action::PASS {
+            m.first_action().unwrap_or(V2Action::NOOP)
+        } else if picked != V2Action::PASS || m.contains(V2Action::PASS) {
+            picked
+        } else {
+            m.first_action().unwrap_or(V2Action::NOOP)
+        };
+        chosen_all[s as usize] = c_act;
+        chosen_prios[s as usize] = v2_action_claim_priority(c_act);
+    }
+
+    let overridden =
+        compute_v2_claim_overridden_seats(ks, &seat_masks, &chosen_prios, post_discard_abort);
+    if overridden[seat as usize] {
+        return None;
+    }
+
+    let my_picked = chosen_all[seat as usize];
+    if mask.contains(my_picked) {
+        Some(my_picked)
+    } else if mask.contains(V2Action::PASS) {
+        Some(V2Action::PASS)
     } else {
-        mask.first_action().unwrap_or(V2Action::NOOP)
+        Some(mask.first_action().unwrap_or(V2Action::NOOP))
     }
 }
 
@@ -989,17 +1105,18 @@ fn review_v1(
                                     continue;
                                 }
                                 let legal = ks.legal_actions(seat);
-                                let pa = match_v1_claim_action(ks, tail, discarder, seat);
-                                eval_one(
-                                    ks,
-                                    seat,
-                                    legal,
-                                    pa,
-                                    kyoku_index,
-                                    &k_label,
-                                    &mut kyoku_summaries,
-                                    &mut decisions,
-                                );
+                                if let Some(pa) = match_v1_claim_action(ks, tail, discarder, seat) {
+                                    eval_one(
+                                        ks,
+                                        seat,
+                                        legal,
+                                        pa,
+                                        kyoku_index,
+                                        &k_label,
+                                        &mut kyoku_summaries,
+                                        &mut decisions,
+                                    );
+                                }
                             }
                         }
                     }
@@ -1419,7 +1536,7 @@ fn review_v2(
                         s,
                         legal,
                         false,
-                        Some(pa),
+                        pa,
                         kyoku_index,
                         &k_label,
                         &mut rings[s as usize],
@@ -1543,7 +1660,7 @@ fn review_v2(
                         s,
                         legal,
                         false,
-                        Some(pa),
+                        pa,
                         kyoku_index,
                         &k_label,
                         &mut rings[s as usize],
@@ -1579,7 +1696,7 @@ fn review_v2(
                         s,
                         legal,
                         false,
-                        Some(pa),
+                        pa,
                         kyoku_index,
                         &k_label,
                         &mut rings[s as usize],
@@ -1613,7 +1730,7 @@ fn review_v2(
                         s,
                         legal,
                         false,
-                        Some(pa),
+                        pa,
                         kyoku_index,
                         &k_label,
                         &mut rings[s as usize],

@@ -20,7 +20,7 @@ use janri_core::mjai::parse_known_tile;
 use janri_core::{
     action_to_mjai_response, classify_v2_mjai_frame_emission, v2_action_to_mjai_response, Action,
     DecisionPhase, KyokuState, MjaiEvent as JanriEvent, RankWeights, RulesetConfig,
-    SeatGameHistory, V2Action, V2DecodedAction, V2LegalMask, V2MjaiFrameDisposition,
+    SeatGameHistory, V2Action, V2DecodedAction, V2LegalMask, V2MjaiFrameDisposition, V2RewardCond,
 };
 use janri_nn::{
     select_v2_greedy_with_gating, InferenceGatingConfig, ModelGeneration, V2RingHistory,
@@ -116,6 +116,11 @@ impl JanriLiveState {
         }
     }
 
+    #[inline]
+    fn v2_reward_cond(&self) -> V2RewardCond {
+        V2RewardCond::new(self.rank_weights, self.rules.point_bonus_per_10k)
+    }
+
     fn reset_v2_kyoku(&mut self) {
         if let Some(ref mut ring) = self.v2_ring {
             ring.reset();
@@ -164,6 +169,7 @@ impl JanriLiveState {
             self.kyoku.is_none() || self.engine.generation == fresh.generation;
         if can_swap_now {
             if self.engine.generation != fresh.generation
+                || self.engine.v2_arch_version != fresh.v2_arch_version
                 || self.engine.d_model != fresh.d_model
                 || self.engine.num_layers != fresh.num_layers
             {
@@ -324,6 +330,7 @@ impl JanriLiveState {
         {
             return;
         }
+        let cond = self.v2_reward_cond();
         let Some(ks) = self.kyoku.as_mut() else {
             return;
         };
@@ -334,13 +341,7 @@ impl JanriLiveState {
         let awaiting_dmk =
             matches!(ev, JanriEvent::Daiminkan { actor, .. } if *actor != self.hero_seat);
         if awaiting_dmk {
-            let obs = V2EntityObs::encode(
-                ks,
-                self.hero_seat,
-                self.rank_weights,
-                V2_DEFAULT_EVAL_ALPHA,
-                true,
-            );
+            let obs = V2EntityObs::encode(ks, self.hero_seat, cond, V2_DEFAULT_EVAL_ALPHA, true);
             self.v2_pending_frames.push((obs, V2LegalMask::NOOP_ONLY));
             return;
         }
@@ -431,13 +432,7 @@ impl JanriLiveState {
                 }
             }
         };
-        let obs = V2EntityObs::encode(
-            ks,
-            self.hero_seat,
-            self.rank_weights,
-            V2_DEFAULT_EVAL_ALPHA,
-            false,
-        );
+        let obs = V2EntityObs::encode(ks, self.hero_seat, cond, V2_DEFAULT_EVAL_ALPHA, false);
         ks.phase = saved_phase;
         self.v2_pending_frames.push((obs, mask));
     }
@@ -447,11 +442,12 @@ impl JanriLiveState {
             self.v2_pending_frames.clear();
             return;
         }
+        let cond = self.v2_reward_cond();
         let pending = std::mem::take(&mut self.v2_pending_frames);
         let engine = Arc::clone(&self.engine.engine);
         let ring = self.v2_ring.get_or_insert_with(|| engine.v2_new_ring());
         for (obs, mask) in &pending {
-            let _ = engine.v2_forward_with_ring(ring, obs, None, *mask, self.rank_weights, true);
+            let _ = engine.v2_forward_with_ring(ring, obs, None, *mask, cond, true);
         }
     }
 
@@ -687,6 +683,7 @@ impl JanriLiveState {
         search_cfg: Option<&SearchConfig>,
         top_k_show: usize,
     ) -> Result<BotResponse> {
+        let cond = self.v2_reward_cond();
         let Some(ks) = self.kyoku.as_ref() else {
             self.v2_pending_frames.clear();
             return Ok(BotResponse {
@@ -716,8 +713,7 @@ impl JanriLiveState {
 
         if !actionable {
             for (obs, mask) in &pending {
-                let _ =
-                    engine.v2_forward_with_ring(ring, obs, None, *mask, self.rank_weights, true);
+                let _ = engine.v2_forward_with_ring(ring, obs, None, *mask, cond, true);
             }
             return Ok(BotResponse {
                 action: AkagiEvent::None,
@@ -728,7 +724,7 @@ impl JanriLiveState {
         // Flush all strictly-preceding passive frames before Hero's active decision frame.
         let prior_count = pending.len().saturating_sub(1);
         for (obs, mask) in pending.iter().take(prior_count) {
-            let _ = engine.v2_forward_with_ring(ring, obs, None, *mask, self.rank_weights, true);
+            let _ = engine.v2_forward_with_ring(ring, obs, None, *mask, cond, true);
         }
 
         let legal = ks.legal_v2_actions(self.hero_seat);
@@ -737,14 +733,7 @@ impl JanriLiveState {
             && legal.contains(V2Action::PASS);
         if legal.is_empty() || legal == V2LegalMask::NOOP_ONLY || trivial_claim_pass {
             if let Some((last_obs, last_mask)) = pending.last() {
-                let _ = engine.v2_forward_with_ring(
-                    ring,
-                    last_obs,
-                    None,
-                    *last_mask,
-                    self.rank_weights,
-                    true,
-                );
+                let _ = engine.v2_forward_with_ring(ring, last_obs, None, *last_mask, cond, true);
             }
             return Ok(BotResponse {
                 action: AkagiEvent::None,
@@ -761,7 +750,7 @@ impl JanriLiveState {
                 self.hero_seat,
                 legal,
                 false,
-                self.rank_weights,
+                cond,
                 V2_DEFAULT_EVAL_ALPHA,
                 gating,
                 scfg,
@@ -780,16 +769,9 @@ impl JanriLiveState {
             (picked, res.base_output, res.candidates, Some(sm))
         } else {
             let root_obs = pending.last().map(|(o, _)| *o).unwrap_or_else(|| {
-                V2EntityObs::encode(
-                    ks,
-                    self.hero_seat,
-                    self.rank_weights,
-                    V2_DEFAULT_EVAL_ALPHA,
-                    false,
-                )
+                V2EntityObs::encode(ks, self.hero_seat, cond, V2_DEFAULT_EVAL_ALPHA, false)
             });
-            let out =
-                engine.v2_forward_with_ring(ring, &root_obs, None, legal, self.rank_weights, true);
+            let out = engine.v2_forward_with_ring(ring, &root_obs, None, legal, cond, true);
             let act = select_v2_greedy_with_gating(ks, self.hero_seat, legal, &out, gating);
             (act, Box::new(out), Vec::new(), None)
         };

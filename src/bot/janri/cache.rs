@@ -29,6 +29,7 @@ struct CacheKey {
 pub struct LoadedJanriEngine {
     pub engine: Arc<InferenceEngine>,
     pub generation: ModelGeneration,
+    pub v2_arch_version: u32,
     pub num_players: u8,
     pub d_model: usize,
     pub num_layers: usize,
@@ -65,6 +66,8 @@ pub struct JanriEngineStatus {
     pub mtime_ms: Option<i64>,
     pub loaded: bool,
     pub generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v2_arch_version: Option<u32>,
     pub model_num_players: Option<u8>,
     pub d_model: Option<usize>,
     pub num_layers: Option<usize>,
@@ -76,11 +79,66 @@ pub struct JanriEngineStatus {
     pub resolved_path_3p: String,
     pub loaded_3p: bool,
     pub generation_3p: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v2_arch_version_3p: Option<u32>,
     pub model_num_players_3p: Option<u8>,
     pub d_model_3p: Option<usize>,
     pub num_layers_3p: Option<usize>,
     pub file_size_bytes_3p: Option<u64>,
     pub error_3p: Option<String>,
+}
+
+#[derive(Default)]
+struct SanmaSlotStatus {
+    configured: bool,
+    resolved_path: String,
+    loaded: bool,
+    generation: Option<String>,
+    v2_arch_version: Option<u32>,
+    model_num_players: Option<u8>,
+    d_model: Option<usize>,
+    num_layers: Option<usize>,
+    file_size_bytes: Option<u64>,
+    error: Option<String>,
+}
+
+impl JanriEngineStatus {
+    fn unloaded(
+        libtorch_compiled: bool,
+        resolved_path: String,
+        file_exists: bool,
+        file_size_bytes: Option<u64>,
+        mtime_ms: Option<i64>,
+        error: String,
+        s3: SanmaSlotStatus,
+    ) -> Self {
+        Self {
+            libtorch_compiled,
+            resolved_path,
+            file_exists,
+            file_size_bytes,
+            mtime_ms,
+            loaded: false,
+            generation: None,
+            v2_arch_version: None,
+            model_num_players: None,
+            d_model: None,
+            num_layers: None,
+            active_backend: None,
+            fallback_reason: None,
+            error: Some(error),
+            configured_3p: s3.configured,
+            resolved_path_3p: s3.resolved_path,
+            loaded_3p: s3.loaded,
+            generation_3p: s3.generation,
+            v2_arch_version_3p: s3.v2_arch_version,
+            model_num_players_3p: s3.model_num_players,
+            d_model_3p: s3.d_model,
+            num_layers_3p: s3.num_layers,
+            file_size_bytes_3p: s3.file_size_bytes,
+            error_3p: s3.error,
+        }
+    }
 }
 
 fn system_time_to_ms(t: Option<SystemTime>) -> Option<i64> {
@@ -127,7 +185,8 @@ fn instantiate_engine(
             }
             #[cfg(not(feature = "janri-libtorch"))]
             {
-                let reason = "Binary built without janri-libtorch feature; using Pure-CPU".to_string();
+                let reason =
+                    "Binary built without janri-libtorch feature; using Pure-CPU".to_string();
                 (
                     InferenceEngine::new_pure_cpu(weights),
                     "pure-cpu (fallback)".to_string(),
@@ -169,7 +228,8 @@ fn instantiate_engine(
             #[cfg(not(feature = "janri-libtorch"))]
             {
                 let _ = (cuda_device, use_bf16);
-                let reason = "Binary built without janri-libtorch feature; using Pure-CPU".to_string();
+                let reason =
+                    "Binary built without janri-libtorch feature; using Pure-CPU".to_string();
                 (
                     InferenceEngine::new_pure_cpu(weights),
                     "pure-cpu (fallback)".to_string(),
@@ -184,13 +244,13 @@ fn validate_loaded_for_players(loaded: &LoadedJanriEngine, expected_players: u8)
     if expected_players == 3 {
         if loaded.generation == ModelGeneration::V1 {
             bail!(
-                "3-player Sanma requires a Janri v2 FTT checkpoint, but '{}' is Janri v1 (4P-only). Configure a 3P v2 .safetensors file in Bots → Janri settings.",
+                "3-player Sanma requires a Janri v2-Apex FTT checkpoint, but '{}' is Janri v1 (4P-only). Configure a 3P v2 .safetensors file in Bots → Janri settings.",
                 loaded.weights_name
             );
         }
         if loaded.num_players != 3 {
             bail!(
-                "3-player Sanma requires a 3P Janri v2 checkpoint (num_players=3), but '{}' was trained for {}P. Configure 3P Weights File in Bots → Janri settings.",
+                "3-player Sanma requires a 3P Janri v2-Apex checkpoint (num_players=3), but '{}' was trained for {}P. Configure 3P Weights File in Bots → Janri settings.",
                 loaded.weights_name,
                 loaded.num_players
             );
@@ -231,10 +291,15 @@ fn load_engine_from_resolved_path(
         }
     }
 
-    let weights = JanriWeights::load_safetensors(&canonical_path)
-        .with_context(|| format!("failed to load Janri weights from {}", canonical_path.display()))?;
+    let weights = JanriWeights::load_safetensors(&canonical_path).with_context(|| {
+        format!(
+            "failed to load Janri weights from {}",
+            canonical_path.display()
+        )
+    })?;
     let model_cfg = weights.config.clone();
     let generation = model_cfg.generation;
+    let v2_arch_version = model_cfg.v2_arch_version;
     let model_num_players = model_cfg.num_players;
     let d_model = model_cfg.d_model;
     let num_layers = model_cfg.num_layers;
@@ -250,6 +315,7 @@ fn load_engine_from_resolved_path(
     info!(
         weights = %canonical_path.display(),
         generation = generation.as_str(),
+        v2_arch_version,
         num_players = model_num_players,
         d_model,
         num_layers,
@@ -260,6 +326,7 @@ fn load_engine_from_resolved_path(
     let loaded = LoadedJanriEngine {
         engine: Arc::new(engine),
         generation,
+        v2_arch_version,
         num_players: model_num_players,
         d_model,
         num_layers,
@@ -331,114 +398,79 @@ pub async fn get_or_load_engine_for_players(
     Ok(loaded)
 }
 
+async fn probe_sanma_slot(cfg: &JanriConfig) -> SanmaSlotStatus {
+    let configured = !cfg.weights_path_3p.trim().is_empty();
+    if !configured {
+        return SanmaSlotStatus::default();
+    }
+    let resolved = cfg.resolve_weights_path_for(3);
+    let resolved_path = resolved.to_string_lossy().into_owned();
+    let mut s3 = SanmaSlotStatus {
+        configured: true,
+        resolved_path: resolved_path.clone(),
+        ..SanmaSlotStatus::default()
+    };
+    match std::fs::metadata(&resolved) {
+        Ok(m) if m.is_file() => {
+            s3.file_size_bytes = Some(m.len());
+            let cfg_3p = cfg.clone();
+            match tokio::task::spawn_blocking(move || {
+                get_or_load_engine_for_players_blocking(&cfg_3p, 3)
+            })
+            .await
+            {
+                Ok(Ok(l3)) => {
+                    s3.loaded = true;
+                    s3.generation = Some(l3.generation.as_str().to_string());
+                    s3.v2_arch_version =
+                        (l3.generation == ModelGeneration::V2).then_some(l3.v2_arch_version);
+                    s3.model_num_players = Some(l3.num_players);
+                    s3.d_model = Some(l3.d_model);
+                    s3.num_layers = Some(l3.num_layers);
+                    s3.file_size_bytes = Some(l3.file_size_bytes);
+                }
+                Ok(Err(e)) => s3.error = Some(format!("{e:#}")),
+                Err(e) => s3.error = Some(format!("3p probe panicked: {e}")),
+            }
+        }
+        _ => {
+            s3.error = Some(format!("3P weights file not found: {resolved_path}"));
+        }
+    }
+    s3
+}
+
 /// Probe and warm the configured Janri checkpoint(s) for the Bots UI status badge.
 pub async fn probe_engine_status(cfg: &JanriConfig) -> JanriEngineStatus {
     let libtorch_compiled = cfg!(feature = "janri-libtorch");
     let resolved = cfg.resolve_weights_path();
     let resolved_str = resolved.to_string_lossy().into_owned();
-
-    let configured_3p = !cfg.weights_path_3p.trim().is_empty();
-    let resolved_3p = if configured_3p {
-        cfg.resolve_weights_path_for(3)
-    } else {
-        PathBuf::new()
-    };
-    let resolved_path_3p = resolved_3p.to_string_lossy().into_owned();
-
-    let mut loaded_3p = false;
-    let mut generation_3p = None;
-    let mut model_num_players_3p = None;
-    let mut d_model_3p = None;
-    let mut num_layers_3p = None;
-    let mut file_size_bytes_3p = None;
-    let mut error_3p = None;
-
-    if configured_3p {
-        match std::fs::metadata(&resolved_3p) {
-            Ok(m) if m.is_file() => {
-                file_size_bytes_3p = Some(m.len());
-                let cfg_3p = cfg.clone();
-                let res_3p = tokio::task::spawn_blocking(move || {
-                    get_or_load_engine_for_players_blocking(&cfg_3p, 3)
-                })
-                .await;
-                match res_3p {
-                    Ok(Ok(l3)) => {
-                        loaded_3p = true;
-                        generation_3p = Some(l3.generation.as_str().to_string());
-                        model_num_players_3p = Some(l3.num_players);
-                        d_model_3p = Some(l3.d_model);
-                        num_layers_3p = Some(l3.num_layers);
-                        file_size_bytes_3p = Some(l3.file_size_bytes);
-                    }
-                    Ok(Err(e)) => {
-                        error_3p = Some(format!("{e:#}"));
-                    }
-                    Err(e) => {
-                        error_3p = Some(format!("3p probe panicked: {e}"));
-                    }
-                }
-            }
-            _ => {
-                error_3p = Some(format!("3P weights file not found: {resolved_path_3p}"));
-            }
-        }
-    }
+    let s3 = probe_sanma_slot(cfg).await;
 
     if resolved.as_os_str().is_empty() {
-        return JanriEngineStatus {
+        return JanriEngineStatus::unloaded(
             libtorch_compiled,
-            resolved_path: resolved_str,
-            file_exists: false,
-            file_size_bytes: None,
-            mtime_ms: None,
-            loaded: false,
-            generation: None,
-            model_num_players: None,
-            d_model: None,
-            num_layers: None,
-            active_backend: None,
-            fallback_reason: None,
-            error: Some("Weights path is empty".to_string()),
-            configured_3p,
-            resolved_path_3p,
-            loaded_3p,
-            generation_3p,
-            model_num_players_3p,
-            d_model_3p,
-            num_layers_3p,
-            file_size_bytes_3p,
-            error_3p,
-        };
+            resolved_str,
+            false,
+            None,
+            None,
+            "Weights path is empty".to_string(),
+            s3,
+        );
     }
 
     let meta = match std::fs::metadata(&resolved) {
         Ok(m) if m.is_file() => m,
         _ => {
-            return JanriEngineStatus {
+            return JanriEngineStatus::unloaded(
                 libtorch_compiled,
-                resolved_path: resolved_str.clone(),
-                file_exists: false,
-                file_size_bytes: None,
-                mtime_ms: None,
-                loaded: false,
-                generation: None,
-                model_num_players: None,
-                d_model: None,
-                num_layers: None,
-                active_backend: None,
-                fallback_reason: None,
-                error: Some(format!("Weights file not found: {resolved_str}")),
-                configured_3p,
-                resolved_path_3p,
-                loaded_3p,
-                generation_3p,
-                model_num_players_3p,
-                d_model_3p,
-                num_layers_3p,
-                file_size_bytes_3p,
-                error_3p,
-            };
+                resolved_str.clone(),
+                false,
+                None,
+                None,
+                format!("Weights file not found: {resolved_str}"),
+                s3,
+            );
         }
     };
 
@@ -460,69 +492,42 @@ pub async fn probe_engine_status(cfg: &JanriConfig) -> JanriEngineStatus {
             mtime_ms: loaded.mtime_ms,
             loaded: true,
             generation: Some(loaded.generation.as_str().to_string()),
+            v2_arch_version: (loaded.generation == ModelGeneration::V2)
+                .then_some(loaded.v2_arch_version),
             model_num_players: Some(loaded.num_players),
             d_model: Some(loaded.d_model),
             num_layers: Some(loaded.num_layers),
             active_backend: Some(loaded.actual_backend),
             fallback_reason: loaded.fallback_reason,
             error: None,
-            configured_3p,
-            resolved_path_3p,
-            loaded_3p,
-            generation_3p,
-            model_num_players_3p,
-            d_model_3p,
-            num_layers_3p,
-            file_size_bytes_3p,
-            error_3p,
+            configured_3p: s3.configured,
+            resolved_path_3p: s3.resolved_path,
+            loaded_3p: s3.loaded,
+            generation_3p: s3.generation,
+            v2_arch_version_3p: s3.v2_arch_version,
+            model_num_players_3p: s3.model_num_players,
+            d_model_3p: s3.d_model,
+            num_layers_3p: s3.num_layers,
+            file_size_bytes_3p: s3.file_size_bytes,
+            error_3p: s3.error,
         },
-        Ok(Err(e)) => JanriEngineStatus {
+        Ok(Err(e)) => JanriEngineStatus::unloaded(
             libtorch_compiled,
-            resolved_path: resolved_str,
-            file_exists: true,
+            resolved_str,
+            true,
             file_size_bytes,
             mtime_ms,
-            loaded: false,
-            generation: None,
-            model_num_players: None,
-            d_model: None,
-            num_layers: None,
-            active_backend: None,
-            fallback_reason: None,
-            error: Some(format!("{e:#}")),
-            configured_3p,
-            resolved_path_3p,
-            loaded_3p,
-            generation_3p,
-            model_num_players_3p,
-            d_model_3p,
-            num_layers_3p,
-            file_size_bytes_3p,
-            error_3p,
-        },
-        Err(e) => JanriEngineStatus {
+            format!("{e:#}"),
+            s3,
+        ),
+        Err(e) => JanriEngineStatus::unloaded(
             libtorch_compiled,
-            resolved_path: resolved_str,
-            file_exists: true,
+            resolved_str,
+            true,
             file_size_bytes,
             mtime_ms,
-            loaded: false,
-            generation: None,
-            model_num_players: None,
-            d_model: None,
-            num_layers: None,
-            active_backend: None,
-            fallback_reason: None,
-            error: Some(format!("probe panicked: {e}")),
-            configured_3p,
-            resolved_path_3p,
-            loaded_3p,
-            generation_3p,
-            model_num_players_3p,
-            d_model_3p,
-            num_layers_3p,
-            file_size_bytes_3p,
-            error_3p,
-        },
+            format!("probe panicked: {e}"),
+            s3,
+        ),
     }
 }

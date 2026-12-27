@@ -117,6 +117,8 @@ async fn janri_v1_smoke_session_and_meta() {
     assert_eq!(janri["ruleset"], "mahjong-soul");
     assert_eq!(janri["danger_is_direct"], false);
     assert!(janri.get("ending_probs").is_none());
+    assert!(janri.get("predicted_score_delta_10k").is_none());
+    assert_eq!(janri["v_dp"].as_array().unwrap().len(), 4);
     assert_eq!(janri["rank_probs"].as_array().unwrap().len(), 4);
 }
 
@@ -189,6 +191,8 @@ async fn janri_v2_ftt_ring_search_and_hot_reload() {
     let meta1 = resp1.meta.expect("Janri v2 must emit meta");
     assert_eq!(meta1["janri"]["generation"], "v2");
     assert_eq!(meta1["janri"]["danger_is_direct"], true);
+    assert_eq!(meta1["janri"]["v_dp"].as_array().unwrap().len(), 4);
+    assert!(meta1["janri"]["predicted_score_delta_10k"].is_number());
     assert_eq!(
         meta1["janri"]["ending_probs"].as_array().unwrap().len(),
         8
@@ -217,6 +221,11 @@ async fn janri_v2_ftt_ring_search_and_hot_reload() {
     assert_eq!(meta2["janri"]["generation"], "v2");
     assert_eq!(meta2["janri"]["kyoku_label"], "E2");
 
+    let v2_status = probe_engine_status(&cfg.bot.janri).await;
+    assert!(v2_status.loaded);
+    assert_eq!(v2_status.generation.as_deref(), Some("v2"));
+    assert_eq!(v2_status.v2_arch_version, Some(3));
+
     // Hot-reload test: overwrite the exact same file with a V1 smoke checkpoint
     // (different byte length + newer mtime) and verify cache refreshes immediately.
     let v1_weights = JanriWeights::init(ModelConfig::tiny_smoke(ModelGeneration::V1), 7);
@@ -227,6 +236,7 @@ async fn janri_v2_ftt_ring_search_and_hot_reload() {
     let status = probe_engine_status(&cfg.bot.janri).await;
     assert!(status.loaded, "hot-reloaded checkpoint should load cleanly");
     assert_eq!(status.generation.as_deref(), Some("v1"));
+    assert_eq!(status.v2_arch_version, None);
 }
 
 #[tokio::test]

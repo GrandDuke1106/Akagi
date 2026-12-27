@@ -1,5 +1,5 @@
 //! Structured `meta.show` (Overlay / BotShowTile / AutoPlay delay) and
-//! `meta.janri` (Janri neural HUD tile) builders for both `Janri v1` and `v2`.
+//! `meta.janri` (Janri neural HUD tile) builders for both `Janri v1` and `v2-Apex`.
 
 use crate::schema::MjaiEvent as AkagiEvent;
 use janri_core::{
@@ -43,7 +43,12 @@ pub struct JanriHudMeta {
     pub shanten: i8,
     pub expected_utility: f32,
     pub rank_probs: [f32; 4],
+    /// Zero-sum 4-rank offset `v_dp[0..4]` (kept `[f32; 4]` for frontend IPC compatibility).
     pub v_dp: [f32; 4],
+    /// `Janri v2-Apex` 5th value-head readout `v_dp[4]`: hero seat-centered expected final
+    /// raw-score delta `(S_hero - S_bar) / 10_000` (`None` on `Janri v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted_score_delta_10k: Option<f32>,
     pub policy_entropy: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<JanriSearchMeta>,
@@ -215,6 +220,87 @@ fn show_title(gen_label: &str, ctx: &MetaContext<'_>) -> String {
     format!("Janri {gen_label} · {}", ctx.backend)
 }
 
+/// Rank legal actions for `meta.show`, ordering searched candidates first (when posterior
+/// search triggered) and pinning `chosen` to index `0`.
+fn rank_actions_for_show<A: Copy + Eq>(
+    legal_iter: impl IntoIterator<Item = A>,
+    chosen: A,
+    has_search: bool,
+    search_pos: impl Fn(A) -> Option<usize>,
+    prob_of: impl Fn(A) -> f32,
+    id_of: impl Fn(A) -> u16,
+) -> Vec<A> {
+    let mut ranked: Vec<A> = legal_iter.into_iter().collect();
+    if has_search {
+        ranked.sort_by(|&a, &b| match (search_pos(a), search_pos(b)) {
+            (Some(ia), Some(ib)) => ia.cmp(&ib),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => prob_of(b)
+                .total_cmp(&prob_of(a))
+                .then_with(|| id_of(a).cmp(&id_of(b))),
+        });
+    } else {
+        ranked.sort_by(|&a, &b| {
+            prob_of(b)
+                .total_cmp(&prob_of(a))
+                .then_with(|| id_of(a).cmp(&id_of(b)))
+        });
+    }
+    if let Some(pos) = ranked.iter().position(|&a| a == chosen) {
+        if pos != 0 {
+            ranked.remove(pos);
+            ranked.insert(0, chosen);
+        }
+    }
+    ranked
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_hud_meta(
+    generation: &str,
+    ks: &KyokuState,
+    ctx: &MetaContext<'_>,
+    expected_utility: f32,
+    rank_probs: [f32; 4],
+    v_dp: [f32; 4],
+    predicted_score_delta_10k: Option<f32>,
+    policy_entropy: f32,
+    opp_wait_probs: &[[f32; NUM_TILE_TOKENS]; 3],
+    opp_owns_probs: &[[f32; NUM_TILE_TOKENS]; 3],
+    opp_danger_probs: &[[f32; NUM_TILE_TOKENS]; 3],
+    danger_is_direct: bool,
+    ending_probs: Option<[f32; 8]>,
+) -> JanriHudMeta {
+    let np = ks.rules.num_players;
+    let hero = &ks.players[ctx.hero_seat as usize];
+    JanriHudMeta {
+        generation: generation.to_string(),
+        num_players: np,
+        weights_name: ctx.weights_name.to_string(),
+        backend: ctx.backend.to_string(),
+        ruleset: ctx.ruleset.to_string(),
+        rank_weights: ctx.rank_weights,
+        hero_seat: ctx.hero_seat,
+        kyoku_label: format_kyoku_label(ks),
+        turn: (hero.discards.len() as u8).saturating_add(1),
+        shanten: compute_shanten_for_players(&hero.hand.counts, hero.melds.len(), np),
+        expected_utility,
+        rank_probs,
+        v_dp,
+        predicted_score_delta_10k,
+        policy_entropy,
+        search: ctx.search_meta.clone(),
+        opp_seats: opp_seats_of(ctx.hero_seat, np),
+        opp_wait_probs: sanitize_aux_probs_for_players(opp_wait_probs, np),
+        opp_owns_probs: sanitize_aux_probs_for_players(opp_owns_probs, np),
+        opp_danger_probs: sanitize_aux_probs_for_players(opp_danger_probs, np),
+        danger_is_direct,
+        ending_probs,
+        hand_tile34_mask: hand_tile34_mask(ks, ctx.hero_seat),
+    }
+}
+
 /// Build `meta` (`{ show, janri }`) for a `Janri v1` decision.
 #[allow(clippy::too_many_arguments)]
 pub fn build_v1_meta(
@@ -240,33 +326,14 @@ pub fn build_v1_meta(
         }
     }
 
-    let mut ranked: Vec<Action> = legal.iter().collect();
-    if !search_candidates.is_empty() {
-        ranked.sort_by(|&a, &b| {
-            let pa = search_candidates.iter().position(|c| c.action == a);
-            let pb = search_candidates.iter().position(|c| c.action == b);
-            match (pa, pb) {
-                (Some(ia), Some(ib)) => ia.cmp(&ib),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => out.probs[b.index()]
-                    .total_cmp(&out.probs[a.index()])
-                    .then_with(|| a.0.cmp(&b.0)),
-            }
-        });
-    } else {
-        ranked.sort_by(|&a, &b| {
-            out.probs[b.index()]
-                .total_cmp(&out.probs[a.index()])
-                .then_with(|| a.0.cmp(&b.0))
-        });
-    }
-    if let Some(pos) = ranked.iter().position(|&a| a == chosen) {
-        if pos != 0 {
-            ranked.remove(pos);
-            ranked.insert(0, chosen);
-        }
-    }
+    let ranked = rank_actions_for_show(
+        legal.iter(),
+        chosen,
+        !search_candidates.is_empty(),
+        |a| search_candidates.iter().position(|c| c.action == a),
+        |a| out.probs[a.index()],
+        |a| u16::from(a.0),
+    );
 
     let search_overrode = ctx
         .search_meta
@@ -318,35 +385,21 @@ pub fn build_v1_meta(
         ));
     }
 
-    let hero = &ks.players[ctx.hero_seat as usize];
-    let hud = JanriHudMeta {
-        generation: "v1".to_string(),
-        num_players: ks.rules.num_players,
-        weights_name: ctx.weights_name.to_string(),
-        backend: ctx.backend.to_string(),
-        ruleset: ctx.ruleset.to_string(),
-        rank_weights: ctx.rank_weights,
-        hero_seat: ctx.hero_seat,
-        kyoku_label: format_kyoku_label(ks),
-        turn: (hero.discards.len() as u8).saturating_add(1),
-        shanten: compute_shanten_for_players(
-            &hero.hand.counts,
-            hero.melds.len(),
-            ks.rules.num_players,
-        ),
-        expected_utility: out.expected_utility,
-        rank_probs: out.rank_probabilities_for_players(ks.rules.num_players),
-        v_dp: out.v_dp,
-        policy_entropy: out.policy_entropy(legal),
-        search: ctx.search_meta.clone(),
-        opp_seats: opp_seats_of(ctx.hero_seat, ks.rules.num_players),
-        opp_wait_probs: sanitize_aux_probs_for_players(&out.opp_wait_probs, ks.rules.num_players),
-        opp_owns_probs: sanitize_aux_probs_for_players(&out.opp_owns_probs, ks.rules.num_players),
-        opp_danger_probs: sanitize_aux_probs_for_players(&opp_danger, ks.rules.num_players),
-        danger_is_direct: false,
-        ending_probs: None,
-        hand_tile34_mask: hand_tile34_mask(ks, ctx.hero_seat),
-    };
+    let hud = assemble_hud_meta(
+        "v1",
+        ks,
+        ctx,
+        out.expected_utility,
+        out.rank_probabilities_for_players(ks.rules.num_players),
+        out.v_dp,
+        None,
+        out.policy_entropy(legal),
+        &out.opp_wait_probs,
+        &out.opp_owns_probs,
+        &opp_danger,
+        false,
+        None,
+    );
 
     json!({
         "show": {
@@ -357,7 +410,7 @@ pub fn build_v1_meta(
     })
 }
 
-/// Build `meta` (`{ show, janri }`) for a `Janri v2` (`684`-action FTT) decision.
+/// Build `meta` (`{ show, janri }`) for a `Janri v2-Apex` (`684`-action FTT) decision.
 #[allow(clippy::too_many_arguments)]
 pub fn build_v2_meta(
     ks: &KyokuState,
@@ -368,33 +421,14 @@ pub fn build_v2_meta(
     search_candidates: &[V2CandidateEval],
     ctx: &MetaContext<'_>,
 ) -> Value {
-    let mut ranked: Vec<V2Action> = legal.iter().collect();
-    if !search_candidates.is_empty() {
-        ranked.sort_by(|&a, &b| {
-            let pa = search_candidates.iter().position(|c| c.action == a);
-            let pb = search_candidates.iter().position(|c| c.action == b);
-            match (pa, pb) {
-                (Some(ia), Some(ib)) => ia.cmp(&ib),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => out.probs[b.index()]
-                    .total_cmp(&out.probs[a.index()])
-                    .then_with(|| a.0.cmp(&b.0)),
-            }
-        });
-    } else {
-        ranked.sort_by(|&a, &b| {
-            out.probs[b.index()]
-                .total_cmp(&out.probs[a.index()])
-                .then_with(|| a.0.cmp(&b.0))
-        });
-    }
-    if let Some(pos) = ranked.iter().position(|&a| a == chosen) {
-        if pos != 0 {
-            ranked.remove(pos);
-            ranked.insert(0, chosen);
-        }
-    }
+    let ranked = rank_actions_for_show(
+        legal.iter(),
+        chosen,
+        !search_candidates.is_empty(),
+        |a| search_candidates.iter().position(|c| c.action == a),
+        |a| out.probs[a.index()],
+        |a| a.0,
+    );
 
     let search_overrode = ctx
         .search_meta
@@ -456,38 +490,22 @@ pub fn build_v2_meta(
         ));
     }
 
-    let hero = &ks.players[ctx.hero_seat as usize];
-    let hud = JanriHudMeta {
-        generation: "v2".to_string(),
-        num_players: ks.rules.num_players,
-        weights_name: ctx.weights_name.to_string(),
-        backend: ctx.backend.to_string(),
-        ruleset: ctx.ruleset.to_string(),
-        rank_weights: ctx.rank_weights,
-        hero_seat: ctx.hero_seat,
-        kyoku_label: format_kyoku_label(ks),
-        turn: (hero.discards.len() as u8).saturating_add(1),
-        shanten: compute_shanten_for_players(
-            &hero.hand.counts,
-            hero.melds.len(),
-            ks.rules.num_players,
-        ),
-        expected_utility: out.expected_utility,
-        rank_probs: out.rank_probabilities_for_players(ks.rules.num_players),
-        v_dp: out.v_dp,
-        policy_entropy: out.policy_entropy(legal),
-        search: ctx.search_meta.clone(),
-        opp_seats: opp_seats_of(ctx.hero_seat, ks.rules.num_players),
-        opp_wait_probs: sanitize_aux_probs_for_players(&out.opp_wait_probs, ks.rules.num_players),
-        opp_owns_probs: sanitize_aux_probs_for_players(&out.opp_owns_probs, ks.rules.num_players),
-        opp_danger_probs: sanitize_aux_probs_for_players(
-            &out.opp_danger_probs,
-            ks.rules.num_players,
-        ),
-        danger_is_direct: true,
-        ending_probs: Some(out.ending_probs),
-        hand_tile34_mask: hand_tile34_mask(ks, ctx.hero_seat),
-    };
+    let rank_v4 = [out.v_dp[0], out.v_dp[1], out.v_dp[2], out.v_dp[3]];
+    let hud = assemble_hud_meta(
+        "v2",
+        ks,
+        ctx,
+        out.expected_utility,
+        out.rank_probabilities_for_players(ks.rules.num_players),
+        rank_v4,
+        Some(out.v_dp[4]),
+        out.policy_entropy(legal),
+        &out.opp_wait_probs,
+        &out.opp_owns_probs,
+        &out.opp_danger_probs,
+        true,
+        Some(out.ending_probs),
+    );
 
     json!({
         "show": {

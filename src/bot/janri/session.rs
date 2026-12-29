@@ -251,13 +251,9 @@ impl JanriLiveState {
                 }
             }
             JanriEvent::Tsumo { .. }
-            | JanriEvent::Dahai { .. }
             | JanriEvent::Chi { .. }
             | JanriEvent::Pon { .. }
-            | JanriEvent::Daiminkan { .. }
-            | JanriEvent::Ankan { .. }
-            | JanriEvent::Kakan { .. }
-            | JanriEvent::Kita { .. } => {
+            | JanriEvent::Daiminkan { .. } => {
                 self.v2_pending_riichi_dahai = None;
                 if let Some(ks) = self.kyoku.as_mut() {
                     ks.apply_live_mjai_event(ev)?;
@@ -265,6 +261,121 @@ impl JanriLiveState {
                 }
                 if self.engine.generation == ModelGeneration::V2 {
                     self.capture_v2_emitted_frame_if_needed(ev, passive_only);
+                }
+            }
+            JanriEvent::Dahai { .. }
+            | JanriEvent::Ankan { .. }
+            | JanriEvent::Kakan { .. }
+            | JanriEvent::Kita { .. } => {
+                self.v2_pending_riichi_dahai = None;
+                let mut deferred_claim = false;
+                if let Some(ks) = self.kyoku.as_mut() {
+                    let p_u8 = ks.rules.active_players() as u8;
+                    // Open the pre-resolution `DecisionPhase::Claim` window first so V2 frame
+                    // capture encodes the exact pre-resolution state matching `V2TableStepper`.
+                    match ev {
+                        JanriEvent::Dahai {
+                            actor,
+                            pai,
+                            tsumogiri,
+                        } if *actor < p_u8 => {
+                            ks.resolve_pending_claims_as_all_pass();
+                            let (tile, is_aka) = parse_known_tile(pai)?;
+                            let is_reach_discard =
+                                matches!(ks.phase, DecisionPhase::ReachDiscard { .. })
+                                    || (ks.players[*actor as usize].reach_declared
+                                        && !ks.players[*actor as usize].is_riichi);
+                            ks.kuikae_forbidden = 0;
+                            ks.execute_discard_without_auto_resolve(
+                                *actor,
+                                tile,
+                                is_aka,
+                                is_reach_discard,
+                                Some(*tsumogiri),
+                            );
+                            deferred_claim = true;
+                        }
+                        JanriEvent::Ankan { actor, consumed } if *actor < p_u8 => {
+                            ks.resolve_pending_claims_as_all_pass();
+                            let (kt, a0) = parse_known_tile(&consumed[0])?;
+                            let (_, a1) = parse_known_tile(&consumed[1])?;
+                            let (_, a2) = parse_known_tile(&consumed[2])?;
+                            let (_, a3) = parse_known_tile(&consumed[3])?;
+                            ks.execute_self_kan_without_auto_resolve_ext(
+                                *actor,
+                                kt,
+                                Some((true, a0 || a1 || a2 || a3)),
+                            );
+                            deferred_claim = true;
+                        }
+                        JanriEvent::Kakan { actor, pai, .. } if *actor < p_u8 => {
+                            ks.resolve_pending_claims_as_all_pass();
+                            let (kt, add_aka) = parse_known_tile(pai)?;
+                            ks.execute_self_kan_without_auto_resolve_ext(
+                                *actor,
+                                kt,
+                                Some((false, add_aka)),
+                            );
+                            deferred_claim = true;
+                        }
+                        JanriEvent::Kita { actor, pai }
+                            if ks.rules.is_sanma() && *actor < p_u8 =>
+                        {
+                            if !pai.is_empty() && pai != "N" && pai != "4z" {
+                                ks.apply_live_mjai_event(ev)?;
+                            } else {
+                                ks.resolve_pending_claims_as_all_pass();
+                                ks.execute_kita_without_auto_resolve(*actor);
+                                deferred_claim = true;
+                            }
+                        }
+                        _ => {
+                            ks.apply_live_mjai_event(ev)?;
+                        }
+                    }
+                    self.tracked_scores = ks.scores;
+                }
+                if self.engine.generation == ModelGeneration::V2 {
+                    self.capture_v2_emitted_frame_if_needed(ev, passive_only);
+                }
+                if deferred_claim {
+                    if let Some(ks) = self.kyoku.as_mut() {
+                        if let DecisionPhase::Claim {
+                            discarder,
+                            tile,
+                            is_ankan,
+                            ..
+                        } = ks.phase
+                        {
+                            let p_u8 = ks.rules.active_players() as u8;
+                            let mut any_open = false;
+                            for opp in 0..p_u8 {
+                                if opp == discarder {
+                                    continue;
+                                }
+                                if ks.legal_actions(opp).is_empty() {
+                                    if !is_ankan && ks.players[opp as usize].unknown_tiles == 0 {
+                                        let waits = ks.players[opp as usize]
+                                            .current_waits_mask_for_players(ks.rules.num_players);
+                                        let in_r = ks.players[opp as usize].is_riichi;
+                                        ks.players[opp as usize]
+                                            .furiten
+                                            .record_passed_tile(tile, waits, in_r);
+                                    }
+                                    ks.claim_responses[opp as usize] = Some(Action::PASS);
+                                } else {
+                                    any_open = true;
+                                }
+                            }
+                            let has_hidden_opponents = (0..p_u8).any(|opp| {
+                                opp != discarder && ks.players[opp as usize].unknown_tiles > 0
+                            });
+                            if !any_open && !has_hidden_opponents {
+                                ks.resolve_pending_claims_as_all_pass();
+                            }
+                            self.tracked_scores = ks.scores;
+                        }
+                    }
                 }
             }
             JanriEvent::ReachAccepted { scores, deltas, .. }

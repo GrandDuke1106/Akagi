@@ -146,9 +146,7 @@ fn sanitize_aux_probs_for_players(
     let mut clean = *probs;
     if num_players == 3 {
         for row in clean.iter_mut().take(2) {
-            for t in 1..=7 {
-                row[t] = 0.0;
-            }
+            row[1..=7].fill(0.0);
         }
         clean[2] = [0.0; NUM_TILE_TOKENS];
     }

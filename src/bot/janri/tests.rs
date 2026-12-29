@@ -234,11 +234,16 @@ fn sanma_events_kita_hud_masking_and_v2_apex_review_work_cleanly() {
     }
 
     // Exercise gated V2 posterior rollout search with V2RewardCond on 3P Sanma.
-    let mut scfg = SearchConfig::default();
-    scfg.force_trigger = true;
-    scfg.sampler.num_worlds = 2;
-    scfg.top_k_candidates = 2;
-    scfg.horizon_decisions = 2;
+    let scfg = SearchConfig {
+        force_trigger: true,
+        top_k_candidates: 2,
+        horizon_decisions: 2,
+        sampler: janri_search::BeliefSamplerConfig {
+            num_worlds: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let searched = review_mjai_events(
         &events,
         &loaded,
